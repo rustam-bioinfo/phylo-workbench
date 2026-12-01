@@ -1,0 +1,32 @@
+export function layoutTree(root) {
+  const nodes = [], tips = [];
+  let complete = true, positive = false;
+  const stack = [{ node: root, parent: null }];
+  while (stack.length) {
+    const { node, parent } = stack.pop();
+    const point = { node, parent, children: [], x: 0, y: 0 };
+    nodes.push(point);
+    if (parent) {
+      parent.children.push(point);
+      const length = node.length;
+      if (length == null) complete = false;
+      else if (!Number.isFinite(length) || length < 0) throw new Error('Invalid branch length');
+      else if (length > 0) positive = true;
+    }
+    const children = node.children ?? [];
+    if (!children.length) { point.y = tips.length; tips.push(point); }
+    for (let i = children.length; i > 0; i -= 1) stack.push({ node: children[i - 1], parent: point });
+  }
+  const mode = complete && positive ? 'phylogram' : 'cladogram';
+  let maxX = 0;
+  for (const point of nodes) {
+    if (point.parent) point.x = point.parent.x + (mode === 'phylogram' ? point.node.length : 1);
+    if (!Number.isFinite(point.x)) throw new Error('Cumulative branch length overflow');
+    maxX = Math.max(maxX, point.x);
+  }
+  for (let i = nodes.length; i > 0; i -= 1) {
+    const point = nodes[i - 1];
+    if (point.children.length) point.y = (point.children[0].y + point.children.at(-1).y) / 2;
+  }
+  return { nodes, tips, mode, maxX };
+}
