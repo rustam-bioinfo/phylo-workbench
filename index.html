@@ -1,24 +1,39 @@
 <!doctype html>
 <html lang='en'>
+<head>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>Phylo Workbench</title>
 <link rel='stylesheet' href='./src/viewer.css'>
-<header><h1>Phylo Workbench</h1><p>Local tree exploration and metadata annotation</p></header>
-<main>
+</head>
+<body>
+<header><h1>Phylo Workbench</h1><span class='badge'>Local workspace</span><button class='primary' popovertarget='project'>Open project</button></header>
+<div id='project' popover aria-labelledby='project-title'>
+<div class='panel-head'><h2 id='project-title'>Open project</h2><button popovertarget='project' popovertargetaction='hide'>Close</button></div>
 <form id='import'>
 <label>Newick tree<input id='tree' type='file' required></label>
 <label>Metadata TSV<input id='table' type='file' required></label>
 <label>Tip ID column<input id='id' value='id' required></label>
 <label>Variant column<input id='variant' value='variant' required></label>
-<button>Load project</button>
+<button class='primary'>Load project</button>
 </form>
-<p id='report' role='status'>Select a tree and metadata table to begin.</p>
+</div>
+<main>
+<p id='report' role='status'>Open a Newick tree and metadata table to begin.</p>
 <section class='workspace'>
-<div class='panel'><div class='toolbar'><strong>Rectangular tree</strong><label>Row height <input id='zoom' type='range' min='2' max='36' value='20'></label></div>
-<div class='viewport'><div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div><canvas id='canvas' aria-label='Rectangular tree and tip annotations' role='img'></canvas></div></div>
-<aside class='panel'><h2>Variants</h2><label>Search IDs<input id='search' type='search'></label><label>Exact variant<select id='catalog' size='12'></select></label><div class='toolbar'><button id='prev' disabled>Previous</button><button id='next' disabled>Next</button></div><p id='match' role='status'>No variant selected.</p></aside>
+<div class='panel tree-panel'>
+<div class='panel-head'><h2>Phylogeny</h2><label class='zoom'>Row height <input id='zoom' type='range' min='2' max='36' value='20'></label></div>
+<div class='track-head'><span>Tree</span><span>Tip ID · Variant</span></div>
+<div class='viewport'><div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div><canvas id='canvas' aria-label='Rectangular tree and tip annotations' role='img'></canvas></div>
+</div>
+<aside class='panel variants'>
+<h2>Variants</h2>
+<div class='selection'><p id='match' role='status'>No variant selected.</p><div class='navigation'><button id='prev' disabled>Previous</button><button id='next' disabled>Next</button></div></div>
+<label>Search IDs<input id='search' type='search' placeholder='Find a variant'></label>
+<label class='catalog-label'>Variant catalog<select id='catalog' size='12'></select></label>
+</aside>
 </section>
 </main>
 <script type='module' src='./src/viewer.mjs'></script>
+</body>
 </html>
