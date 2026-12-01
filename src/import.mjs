@@ -1,0 +1,67 @@
+import { layoutTree } from './layout.mjs';
+import { joinAnnotations } from './annotations.mjs';
+
+export function parseNewick(text) {
+  const tokens = /\s+|\[[^\]]*\]|'(?:''|[^'])*'|[(),:;]|[^\s(),:;\[\]']+/y;
+  let offset = 0;
+  function read() {
+    while (offset < text.length) {
+      tokens.lastIndex = offset;
+      const match = tokens.exec(text);
+      if (!match) throw new Error(`Invalid Newick token at offset ${offset}`);
+      offset = tokens.lastIndex;
+      if (!/^[\s[]/.test(match[0])) return match[0];
+    }
+    return null;
+  }
+  let token = read();
+  const stack = [];
+  let root;
+  const isLabel = value => value !== null && !'(),:;'.includes(value);
+  function suffix(node) {
+    if (isLabel(token)) {
+      node.name = token.startsWith("'") ? token.slice(1, -1).replaceAll("''", "'") : token;
+      token = read();
+    }
+    if (token === ':') {
+      token = read();
+      if (token === null || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(token)) throw new Error('Invalid branch length');
+      node.length = Number(token);
+      if (!Number.isFinite(node.length) || node.length < 0) throw new Error('Invalid branch length');
+      token = read();
+    }
+  }
+  let expectNode = true;
+  for (;;) {
+    if (expectNode) {
+      if (token !== '(' && !isLabel(token)) throw new Error('Expected a named tip or subtree');
+      const node = { name: '', children: [] };
+      if (stack.length) stack.at(-1).children.push(node);
+      else root = node;
+      if (token === '(') { stack.push(node); token = read(); }
+      else { suffix(node); if (!node.name) throw new Error('Empty tip label'); expectNode = false; }
+    } else if (token === ',' && stack.length) {
+      token = read(); expectNode = true;
+    } else if (token === ')' && stack.length) {
+      token = read(); suffix(stack.pop());
+    } else if (token === ';' && !stack.length && read() === null) {
+      return root;
+    } else throw new Error('Expected exactly one complete Newick tree');
+  }
+}
+
+export function importProject(newick, tsv, idColumn, variantColumn) {
+  const lines = tsv.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const headers = lines.shift().split('\t');
+  if (headers.some(value => !value) || new Set(headers).size !== headers.length) throw new Error('Empty or duplicate TSV headers');
+  const id = headers.indexOf(idColumn), variant = headers.indexOf(variantColumn);
+  if (id < 0 || variant < 0 || id === variant) throw new Error('Select distinct ID and variant columns');
+  const records = lines.flatMap((line, i) => {
+    if (line === '') return [];
+    const fields = line.split('\t');
+    if (fields.length !== headers.length) throw new Error(`Incorrect TSV field count on line ${i + 2}`);
+    return [{ id: fields[id], variant: fields[variant] }];
+  });
+  const layout = layoutTree(parseNewick(newick));
+  return { layout, annotations: joinAnnotations(layout.tips.map(point => point.node.name), records) };
+}
