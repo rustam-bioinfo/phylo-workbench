@@ -109,9 +109,9 @@ scroll.parentElement.append(inspector);
 const polar = () => mode.value === 'polar';
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
-let project, geometry, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
+let project, geometry, circularPath = null, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
-let activeTracks = [], trackColors = new Map(), pinnedVariants = [], selection = null;
+let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
 
@@ -200,6 +200,37 @@ function buildTrackColors() {
   }
 }
 
+function rebuildTrackCache() {
+  if (!project || !activeTracks.length) { trackCache = []; return; }
+  const { tips } = project.layout;
+  const byTip = project.metadata.byTip;
+  trackCache = activeTracks.map(col => {
+    const colorMap = trackColors.get(col) ?? new Map();
+    const runsByColor = new Map();
+    let runColor = null, runStart = 0, runCount = 0;
+    const flush = () => {
+      if (!runCount) return;
+      let list = runsByColor.get(runColor);
+      if (!list) { list = []; runsByColor.set(runColor, list); }
+      list.push({ start: runStart, count: runCount });
+    };
+    for (let i = 0; i < tips.length; i += 1) {
+      const val = byTip.get(tips[i].node.name)?.[col];
+      const color = val ? (colorMap.get(val) ?? MISSING_COLOR) : MISSING_COLOR;
+      if (color === runColor) {
+        runCount += 1;
+      } else {
+        flush();
+        runColor = color;
+        runStart = i;
+        runCount = 1;
+      }
+    }
+    flush();
+    return { col, runsByColor };
+  });
+}
+
 function renderTracks() {
   if (!project) { trackList.replaceChildren(); return; }
   trackList.replaceChildren(...project.metadata.columns.map(col => {
@@ -214,6 +245,7 @@ function renderTracks() {
       } else {
         activeTracks = activeTracks.filter(c => c !== col);
       }
+      rebuildTrackCache();
       renderLegend();
       schedule();
     };
@@ -223,11 +255,11 @@ function renderTracks() {
 }
 
 function renderLegend() {
+  pinColorMap = pinnedVariants.length ? assignColors(pinnedVariants) : null;
   const items = [];
   if (pinnedVariants.length) {
-    const pinMap = assignColors(pinnedVariants);
     for (const v of pinnedVariants) {
-      items.push([`Pinned: ${v}`, pinMap.get(v)]);
+      items.push([`Pinned: ${v}`, pinColorMap.get(v)]);
     }
   } else if (activeTracks.length) {
     const primary = activeTracks[0];
@@ -300,7 +332,8 @@ function rebuildLayout() {
   if (ladderSelect.value !== 'none') tree = ladderize(tree, ladderSelect.value);
   project.layout = layoutTree(tree);
   tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
-  geometry = undefined;
+  geometry = undefined; circularPath = null;
+  rebuildTrackCache();
   clearSelection();
   syncRows(rect.top);
   updateTipSearch();
@@ -308,11 +341,28 @@ function rebuildLayout() {
 }
 
 function ensureGeometry() {
-  geometry ??= circularGeometry(project.layout, {
-    rotation: Number(rotation.value),
-    sweep: Number(sweep.value),
-    branchLengths: lengths.checked
-  });
+  if (!geometry) {
+    geometry = circularGeometry(project.layout, {
+      rotation: Number(rotation.value),
+      sweep: Number(sweep.value),
+      branchLengths: lengths.checked
+    });
+    const path = new Path2D();
+    const scaleR = geometry.outerRadius ? 1 / geometry.outerRadius : 0;
+    for (const p of geometry.points) {
+      if (!p.parent) continue;
+      const r0 = p.parent.radius * scaleR, r1 = p.radius * scaleR;
+      const cos = Math.cos(p.angle), sin = Math.sin(p.angle);
+      path.moveTo(r0 * cos, r0 * sin);
+      path.lineTo(r1 * cos, r1 * sin);
+    }
+    for (const arc of geometry.arcs) {
+      const r = arc.radius * scaleR;
+      path.moveTo(r * Math.cos(arc.start), r * Math.sin(arc.start));
+      path.arc(0, 0, r, arc.start, arc.end);
+    }
+    circularPath = path;
+  }
   return geometry;
 }
 function schedule() {
@@ -411,32 +461,31 @@ function draw() {
   if (project) (polar() ? drawCircular : drawRectangular)(w, h);
 }
 function drawCircular(w, h) {
-  const { geom, trackCount, ringGap, ring, branchRadius, cx, cy, radius, outerRing } = circularFrame(w, h);
+  const { geom, trackCount, ringGap, ring, branchRadius, cx, cy, outerRing } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
-  ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = .7;
-  for (const p of geom.points) {
-    if (!p.parent) continue;
-    ctx.moveTo(...xy(radius(p.parent.radius), p.angle)); ctx.lineTo(...xy(radius(p.radius), p.angle));
+  if (circularPath && branchRadius > 0) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(branchRadius, branchRadius);
+    ctx.strokeStyle = '#60738c';
+    ctx.lineWidth = 0.7 / branchRadius;
+    ctx.stroke(circularPath);
+    ctx.restore();
   }
-  for (const arc of geom.arcs) {
-    const r = radius(arc.radius);
-    ctx.moveTo(...xy(r, arc.start)); ctx.arc(cx, cy, r, arc.start, arc.end);
-  }
-  ctx.stroke();
 
   if (trackCount) {
-    const halfStep = geom.step / 2;
+    ctx.lineWidth = 4.5;
     for (let t = 0; t < trackCount; t += 1) {
-      const col = activeTracks[t];
-      const colorMap = trackColors.get(col) ?? new Map();
       const rTrack = ring + 4 + t * ringGap;
-      ctx.lineWidth = 4.5;
-      for (const tipPolar of geom.tips) {
-        const id = tipPolar.point.node.name;
-        const val = project.metadata.byTip.get(id)?.[col];
-        ctx.strokeStyle = val ? (colorMap.get(val) ?? MISSING_COLOR) : MISSING_COLOR;
+      for (const [color, runs] of trackCache[t].runsByColor) {
+        ctx.strokeStyle = color;
         ctx.beginPath();
-        ctx.arc(cx, cy, rTrack, tipPolar.angle - halfStep, tipPolar.angle + halfStep);
+        for (const run of runs) {
+          const a0 = geom.start + run.start * geom.step;
+          const a1 = geom.start + (run.start + run.count) * geom.step;
+          ctx.moveTo(cx + rTrack * Math.cos(a0), cy + rTrack * Math.sin(a0));
+          ctx.arc(cx, cy, rTrack, a0, a1);
+        }
         ctx.stroke();
       }
     }
@@ -445,12 +494,11 @@ function drawCircular(w, h) {
     ctx.arc(cx, cy, ring, geom.start, geom.start + geom.step * geom.tips.length); ctx.stroke();
   }
 
-  if (pinnedVariants.length) {
-    const pinColors = assignColors(pinnedVariants);
+  if (pinnedVariants.length && pinColorMap) {
     ctx.lineWidth = 1.6;
     for (const v of pinnedVariants) {
       const ids = project.annotations.variants.get(v) ?? [];
-      ctx.beginPath(); ctx.strokeStyle = pinColors.get(v);
+      ctx.beginPath(); ctx.strokeStyle = pinColorMap.get(v);
       for (const id of ids) {
         const { angle } = geom.tips[tipsById.get(id).y];
         ctx.moveTo(...xy(outerRing - 2, angle)); ctx.lineTo(...xy(outerRing + 5, angle));
@@ -501,10 +549,12 @@ function drawRectangular(w, h) {
     const stack = [nodes[0]];
     while (stack.length) {
       const p = stack.pop();
-      if (yOf(p.maxY) < 0 || yOf(p.minY) > h) continue;
+      const minYpx = yOf(p.minY), maxYpx = yOf(p.maxY);
+      if (maxYpx < 0 || minYpx > h) continue;
       const px = x(p), py = y(p);
       if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
       if (p.children.length) {
+        if (maxYpx - minYpx < 0.75) continue;
         const a = y(p.children[0]), b = y(p.children.at(-1));
         if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
         if (showSupport && py >= 0 && py <= h) {
@@ -528,31 +578,35 @@ function drawRectangular(w, h) {
   ctx.restore();
   ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
-  const pinColors = pinnedVariants.length ? assignColors(pinnedVariants) : null;
   const trackStripW = 10, trackGap = 2;
-  const stripsTotal = activeTracks.length * (trackStripW + trackGap);
+  const stripsTotal = trackCache.length * (trackStripW + trackGap);
   const textX = gutter + 22 + stripsTotal;
   const first = Math.max(0, Math.floor(offset / stride));
   const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
+  if (trackCache.length) {
+    const cellPad = stride >= 3 ? 1 : 0;
+    for (let t = 0; t < trackCache.length; t += 1) {
+      const tx = gutter + 21 + t * (trackStripW + trackGap);
+      for (const [color, runs] of trackCache[t].runsByColor) {
+        ctx.fillStyle = color;
+        for (const run of runs) {
+          const end = run.start + run.count;
+          if (end <= first || run.start >= last) continue;
+          const s = Math.max(run.start, first), e = Math.min(end, last);
+          ctx.fillRect(tx, s * stride - offset, trackStripW, Math.max(1, (e - s) * stride - cellPad));
+        }
+      }
+    }
+  }
   for (let i = first; i < last; i += 1) {
     const p = tips[i], id = p.node.name, py = y(p), variant = variantsByTip.get(id);
-    const pinColor = pinColors && variant ? pinColors.get(variant) : null;
+    const pinColor = pinColorMap && variant ? pinColorMap.get(variant) : null;
     const hit = hits.has(id) || Boolean(pinColor), active = id === activeId;
     if (stride < 2 && !hit && !active) continue;
     if (active && stride >= 2) { ctx.fillStyle = '#fff0d6'; ctx.fillRect(gutter, py - stride / 2, w - gutter, stride); }
     ctx.fillStyle = active ? '#772900' : pinColor ? pinColor : hits.has(id) ? '#b54a04' : variant ? '#287687' : '#a9b5c5';
     const markerHeight = (hit || active) ? Math.max(2, Math.min(8, stride)) : Math.min(8, stride);
     ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : hit ? 10 : 5, markerHeight);
-    if (activeTracks.length) {
-      const row = project.metadata.byTip.get(id);
-      const cellH = Math.max(1, stride - 1);
-      for (let t = 0; t < activeTracks.length; t += 1) {
-        const col = activeTracks[t];
-        const val = row?.[col];
-        ctx.fillStyle = val ? (trackColors.get(col)?.get(val) ?? MISSING_COLOR) : MISSING_COLOR;
-        ctx.fillRect(gutter + 21 + t * (trackStripW + trackGap), py - cellH / 2, trackStripW, cellH);
-      }
-    }
     if (stride >= 14) { ctx.fillStyle = '#17283d'; ctx.fillText(`${id}${variant ? ' · ' + variant : ''}`, textX, py); }
   }
   ctx.textBaseline = 'alphabetic';
@@ -685,9 +739,8 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && se
 
 function legendGroups() {
   const groups = [];
-  if (pinnedVariants.length) {
-    const pinMap = assignColors(pinnedVariants);
-    groups.push({ title: 'Pinned variants', items: pinnedVariants.map(v => ({ label: v, color: pinMap.get(v) })) });
+  if (pinnedVariants.length && pinColorMap) {
+    groups.push({ title: 'Pinned variants', items: pinnedVariants.map(v => ({ label: v, color: pinColorMap.get(v) })) });
   }
   for (const col of activeTracks) {
     const entries = [...(trackColors.get(col) ?? new Map())];
@@ -700,11 +753,10 @@ function legendGroups() {
 }
 function svgTracks() {
   const tracks = [];
-  if (pinnedVariants.length) {
-    const pinMap = assignColors(pinnedVariants);
+  if (pinnedVariants.length && pinColorMap) {
     tracks.push({
       name: 'Pinned variants',
-      colorOf: id => { const v = variantsByTip.get(id); return v && pinMap.has(v) ? pinMap.get(v) : MISSING_COLOR; }
+      colorOf: id => { const v = variantsByTip.get(id); return v && pinColorMap.has(v) ? pinColorMap.get(v) : MISSING_COLOR; }
     });
   }
   for (const name of activeTracks) {
@@ -835,11 +887,11 @@ el('import').addEventListener('submit', async event => {
   try {
     const id = el('id').value.trim(), variant = el('variant').value.trim();
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
-    project = importProject(tree, table, id, variant); geometry = undefined; focusedTip = '';
+    project = importProject(tree, table, id, variant); geometry = undefined; circularPath = null; focusedTip = '';
     selection = null; inspector.hidden = true; inspector.replaceChildren();
     ladderSelect.value = 'none'; midpointToggle.checked = false;
     activeTracks = [variant]; pinnedVariants = [];
-    buildTrackColors(); renderTracks(); renderLegend();
+    buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
     const { layout, annotations } = project;
     tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
     variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
@@ -859,7 +911,7 @@ ladderSelect.onchange = rebuildLayout;
 midpointToggle.onchange = rebuildLayout;
 supportToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
-for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; schedule(); };
+for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };
 widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
 el('search').oninput = updateCatalog;
