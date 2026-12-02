@@ -29,6 +29,14 @@ canvas { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 .variants { padding: 14px; gap: 12px; overflow: auto; }
 .selection { padding: 10px; border-radius: 7px; background: #f4f7fb; overflow-wrap: anywhere; }
 .navigation { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.pin-bar { display: flex; gap: 6px; margin-top: 6px; }
+.pin-bar button { flex: 1; font-size: .8rem; padding: 4px 6px; }
+.track-box, .legend-box { padding: 8px 10px; border-radius: 7px; background: #f4f7fb; display: flex; flex-direction: column; gap: 6px; font-size: .82rem; }
+.track-list { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+.track-item { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; }
+.legend-list { display: flex; flex-direction: column; gap: 4px; max-height: 120px; overflow: auto; }
+.legend-item { display: flex; align-items: center; gap: 6px; font-size: .78rem; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
 label { display: grid; gap: 5px; font-size: .85rem; }
 label.zoom { display: flex; align-items: center; }
 input, button, select { font: inherit; max-width: 100%; }
@@ -39,7 +47,7 @@ button:disabled { opacity: .5; }
 button.primary { background: #165c71; border-color: #165c71; color: white; }
 button.primary:not(:disabled):hover { background: #10495a; }
 :focus-visible { outline: 2px solid #227b99; outline-offset: 2px; }
-.catalog-label { flex: 1; min-height: 130px; grid-template-rows: auto minmax(0, 1fr); }
+.catalog-label { flex: 1; min-height: 110px; grid-template-rows: auto minmax(0, 1fr); }
 #catalog { width: 100%; min-height: 0; }
 #project { inset: 62px 16px auto auto; margin: 0; width: min(390px, calc(100vw - 32px)); padding: 0; border: 1px solid #aebed0; border-radius: 10px; box-shadow: 0 12px 32px #12284033; color: inherit; }
 #project form { display: grid; gap: 12px; padding: 4px 14px 14px; }

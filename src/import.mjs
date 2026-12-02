@@ -1,5 +1,5 @@
 import { layoutTree } from './layout.mjs';
-import { joinAnnotations } from './annotations.mjs';
+import { joinAnnotations, joinMetadataTable } from './annotations.mjs';
 
 const NEGATIVE_EPSILON = -1e-6;
 
@@ -101,13 +101,18 @@ export function importProject(newick, tableText, idColumn, variantColumn) {
   if (headers.some(value => !value) || new Set(headers).size !== headers.length) throw new Error('Empty or duplicate table headers');
   const id = headers.indexOf(idColumn), variant = headers.indexOf(variantColumn);
   if (id < 0 || variant < 0 || id === variant) throw new Error('Select distinct ID and variant columns');
+  const rows = [];
   const records = lines.flatMap((line, i) => {
     if (line === '') return [];
     const fields = parseDelimitedRow(line, delimiter);
     if (fields.length !== headers.length) throw new Error(`Incorrect table field count on line ${i + 2}`);
+    rows.push(fields);
     return [{ id: fields[id], variant: fields[variant] }];
   });
   const root = parseNewick(newick);
   const layout = layoutTree(root);
-  return { root, layout, annotations: joinAnnotations(layout.tips.map(point => point.node.name), records) };
+  const tipIds = layout.tips.map(point => point.node.name);
+  const annotations = joinAnnotations(tipIds, records);
+  const metadata = joinMetadataTable(tipIds, headers, rows, idColumn);
+  return { root, layout, annotations, metadata, idColumn, variantColumn };
 }
