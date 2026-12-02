@@ -3,9 +3,11 @@ import { layoutTree } from './layout.mjs';
 import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, parseSupport, niceScaleBar } from './tree-ops.mjs';
-import { assignColors, MISSING_COLOR } from './palette.mjs';
+import { assignColors, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
+import { buildSvg } from './svg-export.mjs';
+import { serializeState, parseState } from './state.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -43,8 +45,19 @@ widthZoom.step = '0.1';
 const lengths = document.createElement('input');
 Object.assign(lengths, { type: 'checkbox', checked: true });
 const lengthLabel = control('Use branch lengths', lengths);
-const fitButton = document.createElement('button');
-fitButton.textContent = 'Fit tree'; fitButton.disabled = true; toolbar.append(fitButton);
+function toolButton(text) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.textContent = text; button.disabled = true;
+  toolbar.append(button);
+  return button;
+}
+const fitButton = toolButton('Fit tree');
+const svgButton = toolButton('Export SVG');
+const saveButton = toolButton('Save workspace');
+const loadButton = toolButton('Load workspace');
+const stateInput = document.createElement('input');
+Object.assign(stateInput, { type: 'file', accept: '.json,application/json', hidden: true });
+toolbar.append(stateInput);
 const zoom = el('zoom');
 zoom.min = '0.001'; zoom.max = '80'; zoom.step = 'any';
 
@@ -670,6 +683,110 @@ scroll.addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && selection) clearSelection(); });
 
+function legendGroups() {
+  const groups = [];
+  if (pinnedVariants.length) {
+    const pinMap = assignColors(pinnedVariants);
+    groups.push({ title: 'Pinned variants', items: pinnedVariants.map(v => ({ label: v, color: pinMap.get(v) })) });
+  }
+  for (const col of activeTracks) {
+    const entries = [...(trackColors.get(col) ?? new Map())];
+    const items = entries.slice(0, 10).map(([label, color]) => ({ label, color }));
+    if (entries.length > 10) items.push({ label: `${entries.length - 10} other values`, color: OTHER_COLOR });
+    items.push({ label: 'missing', color: MISSING_COLOR });
+    groups.push({ title: col, items });
+  }
+  return groups;
+}
+function svgTracks() {
+  const tracks = [];
+  if (pinnedVariants.length) {
+    const pinMap = assignColors(pinnedVariants);
+    tracks.push({
+      name: 'Pinned variants',
+      colorOf: id => { const v = variantsByTip.get(id); return v && pinMap.has(v) ? pinMap.get(v) : MISSING_COLOR; }
+    });
+  }
+  for (const name of activeTracks) {
+    const colorMap = trackColors.get(name) ?? new Map();
+    tracks.push({
+      name,
+      colorOf: id => { const v = project.metadata.byTip.get(id)?.[name]; return v ? (colorMap.get(v) ?? MISSING_COLOR) : MISSING_COLOR; }
+    });
+  }
+  return tracks;
+}
+function exportSvg() {
+  if (!project) return;
+  const svg = buildSvg({
+    layout: project.layout,
+    geometry: polar() ? ensureGeometry() : undefined,
+    mode: mode.value,
+    tracks: svgTracks(),
+    legend: legendGroups(),
+    support: { show: supportToggle.checked, min: Number(supportMin.value) }
+  });
+  download('phylo-workbench_tree.svg', svg, 'image/svg+xml');
+}
+function saveWorkspace() {
+  if (!project) return;
+  const state = {
+    idColumn: project.idColumn,
+    variantColumn: project.variantColumn,
+    tracks: activeTracks,
+    pinned: pinnedVariants,
+    selectedVariant: selected,
+    view: {
+      layout: mode.value,
+      order: ladderSelect.value,
+      midpoint: midpointToggle.checked,
+      support: supportToggle.checked,
+      minSupport: Number(supportMin.value),
+      rotation: Number(rotation.value),
+      sweep: Number(sweep.value),
+      useLengths: lengths.checked,
+      stride: rect.stride,
+      width: rect.width,
+      circleScale: circle.scale
+    }
+  };
+  download('phylo-workbench_workspace.json', serializeState(state), 'application/json');
+}
+function applyWorkspace(text) {
+  if (!project) throw new Error('Load a tree and metadata table first');
+  const s = parseState(text);
+  const v = s.view;
+  const known = new Set(project.metadata.columns);
+  activeTracks = s.tracks.filter(col => known.has(col));
+  pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
+  mode.value = v.layout; ladderSelect.value = v.order; midpointToggle.checked = v.midpoint;
+  supportToggle.checked = v.support; supportMin.value = String(v.minSupport);
+  rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
+  Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
+  Object.assign(circle, { x: 0, y: 0, scale: v.circleScale });
+  zoom.value = String(v.stride); widthZoom.value = String(v.width);
+  renderTracks(); renderLegend(); rebuildLayout();
+  const variant = project.annotations.variants.has(s.selectedVariant) ? s.selectedVariant : '';
+  selectVariant(variant); updateCatalog(); syncMode();
+  const notes = [];
+  if (s.idColumn && (s.idColumn !== project.idColumn || s.variantColumn !== project.variantColumn)) {
+    notes.push(`saved with columns ${s.idColumn} and ${s.variantColumn}`);
+  }
+  if (s.tracks.length > activeTracks.length) notes.push(`${s.tracks.length - activeTracks.length} unknown tracks skipped`);
+  if (s.pinned.length > pinnedVariants.length) notes.push(`${s.pinned.length - pinnedVariants.length} unknown pins skipped`);
+  el('report').textContent = `Workspace applied${notes.length ? ` (${notes.join('; ')})` : ''}`;
+}
+svgButton.onclick = exportSvg;
+saveButton.onclick = saveWorkspace;
+loadButton.onclick = () => stateInput.click();
+stateInput.addEventListener('change', async () => {
+  const file = stateInput.files[0];
+  stateInput.value = '';
+  if (!file) return;
+  try { applyWorkspace(await file.text()); }
+  catch (error) { el('report').textContent = `Workspace load failed: ${error.message}`; }
+});
+
 function updateTipSearch() {
   if (!project) { tipResults.replaceChildren(); tipStatus.textContent = 'Enter a tip ID to jump.'; return; }
   const { results, total } = findTips(project.layout.tips, tipSearch.value);
@@ -731,7 +848,8 @@ el('import').addEventListener('submit', async event => {
     el('report').textContent = `${layout.tips.length} tips · ${layout.mode} input layout · ${annotations.unmatched.length} unmatched tips · ${annotations.missing.length} empty variants · ${annotations.unused.length} unused metadata IDs · ${annotations.variants.size} distinct variants`;
     renderAudit(annotations);
     el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
-    fitButton.disabled = false; el('project').hidePopover();
+    fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
+    el('project').hidePopover();
   } catch (error) {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
   } finally { button.disabled = false; }

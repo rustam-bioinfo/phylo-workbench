@@ -1,0 +1,156 @@
+import { parseSupport, niceScaleBar } from './tree-ops.mjs';
+
+const FONT = 'font-family="Arial, Helvetica, sans-serif"';
+const num = n => String(Math.round(n * 100) / 100);
+const esc = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const shorten = (text, limit = 26) => (text.length > limit ? `${text.slice(0, limit - 3)}...` : text);
+
+function runs(tips, colorOf) {
+  const out = [];
+  tips.forEach((tip, i) => {
+    const color = colorOf(tip.node.name);
+    const last = out.at(-1);
+    if (last && last.color === color && last.start + last.count === i) last.count += 1;
+    else out.push({ color, start: i, count: 1 });
+  });
+  return out;
+}
+
+function legendSvg(groups, x0, y0) {
+  const parts = [];
+  let maxRows = 0;
+  groups.forEach((group, i) => {
+    const gx = x0 + i * 210;
+    parts.push(`<text x="${num(gx)}" y="${num(y0 + 10)}" font-size="11" font-weight="bold">${esc(shorten(group.title, 30))}</text>`);
+    group.items.forEach((item, j) => {
+      const y = y0 + 16 + j * 14;
+      parts.push(`<rect x="${num(gx)}" y="${num(y)}" width="10" height="10" fill="${esc(item.color)}"/>`);
+      parts.push(`<text x="${num(gx + 15)}" y="${num(y + 9)}" font-size="10">${esc(shorten(item.label))}</text>`);
+    });
+    maxRows = Math.max(maxRows, group.items.length);
+  });
+  return { parts, height: groups.length ? 16 + maxRows * 14 + 8 : 0, width: groups.length * 210 };
+}
+
+function scaleBar(parts, x, y, px, unit) {
+  parts.push(`<path d="M${num(x)} ${num(y - 4)}V${num(y)}H${num(x + px)}V${num(y - 4)}" fill="none" stroke="#17283b" stroke-width="1.5"/>`);
+  parts.push(`<text x="${num(x)}" y="${num(y - 8)}" font-size="10">${esc(unit)}</text>`);
+}
+
+function arcPath(cx, cy, r, a0, a1) {
+  if (a1 - a0 >= Math.PI * 2 - 1e-6) {
+    const mid = a0 + Math.PI;
+    return `${arcPath(cx, cy, r, a0, mid)}${arcPath(cx, cy, r, mid, a1)}`;
+  }
+  const sx = cx + r * Math.cos(a0), sy = cy + r * Math.sin(a0);
+  const ex = cx + r * Math.cos(a1), ey = cy + r * Math.sin(a1);
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return `M${num(sx)} ${num(sy)}A${num(r)} ${num(r)} 0 ${large} 1 ${num(ex)} ${num(ey)}`;
+}
+
+function rectSvg(o) {
+  const { layout, tracks, legend } = o;
+  const { nodes, tips, maxX, mode } = layout;
+  const n = tips.length;
+  const rowH = o.rowHeight ?? (n <= 150 ? 16 : n <= 600 ? 10 : 5);
+  const labels = o.showLabels !== false && rowH >= 8;
+  const margin = 20, treeW = 600, stripW = 10, gap = 2;
+  const treeTop = margin + 10;
+  const stripsX = margin + treeW + 16;
+  const labelX = stripsX + tracks.length * (stripW + gap) + 6;
+  let maxChars = 0;
+  if (labels) for (const p of tips) maxChars = Math.max(maxChars, p.node.name.length);
+  const treeBottom = treeTop + n * rowH;
+  const unit = mode === 'phylogram' ? niceScaleBar(maxX) : 0;
+  const scaleY = treeBottom + 24;
+  const legendTop = scaleY + (unit ? 16 : 0);
+  const lg = legendSvg(legend, margin, legendTop);
+  const width = Math.max(labelX + maxChars * 6.2 + margin, margin * 2 + lg.width);
+  const height = legendTop + lg.height + margin;
+  const x = p => margin + (maxX ? p.x / maxX : 0) * treeW;
+  const y = p => treeTop + (p.y + 0.5) * rowH;
+  const parts = [];
+  const d = [];
+  for (const p of nodes) {
+    if (p.parent) d.push(`M${num(x(p.parent))} ${num(y(p))}H${num(x(p))}`);
+    if (p.children.length) d.push(`M${num(x(p))} ${num(y(p.children[0]))}V${num(y(p.children.at(-1)))}`);
+  }
+  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="1" stroke-linecap="square"/>`);
+  if (o.support?.show && rowH >= 8) {
+    for (const p of nodes) {
+      if (!p.parent || !p.children.length) continue;
+      const value = parseSupport(p.node.name);
+      if (value === null || (Number.isFinite(o.support.min) && value < o.support.min)) continue;
+      parts.push(`<text x="${num(x(p) + 2)}" y="${num(y(p) - 2)}" font-size="7" fill="#45596f">${esc(p.node.name)}</text>`);
+    }
+  }
+  tracks.forEach((track, t) => {
+    const tx = stripsX + t * (stripW + gap);
+    for (const run of runs(tips, track.colorOf)) {
+      parts.push(`<rect class="track" x="${num(tx)}" y="${num(treeTop + run.start * rowH)}" width="${stripW}" height="${num(run.count * rowH)}" fill="${esc(run.color)}"/>`);
+    }
+  });
+  if (labels) {
+    const size = Math.min(11, rowH - 2);
+    tips.forEach(p => {
+      parts.push(`<text x="${num(labelX)}" y="${num(y(p) + size / 3)}" font-size="${num(size)}">${esc(p.node.name)}</text>`);
+    });
+  }
+  if (unit) scaleBar(parts, margin, scaleY, (unit * treeW) / maxX, unit);
+  parts.push(...lg.parts);
+  return { width, height, parts };
+}
+
+function polarSvg(o) {
+  const { geometry: g, tracks, legend } = o;
+  const n = g.tips.length;
+  const labels = o.showLabels !== false && n <= 250;
+  const R = 360, margin = 20, trackW = 6, trackGap = 2;
+  const trackStart = R + 8;
+  const outer = trackStart + tracks.length * (trackW + trackGap);
+  let maxChars = 0;
+  if (labels) for (const t of g.tips) maxChars = Math.max(maxChars, t.point.node.name.length);
+  const labelSpace = labels ? maxChars * 5.2 + 8 : 6;
+  const half = outer + labelSpace + margin;
+  const size = half * 2;
+  const unit = g.mode === 'phylogram' ? niceScaleBar(g.outerRadius) : 0;
+  const lg = legendSvg(legend, margin, size);
+  const width = Math.max(size, margin * 2 + lg.width);
+  const height = size + lg.height + margin;
+  const cx = width / 2, cy = half;
+  const radius = r => (g.outerRadius ? (r / g.outerRadius) * R : 0);
+  const xy = (r, a) => `${num(cx + r * Math.cos(a))} ${num(cy + r * Math.sin(a))}`;
+  const parts = [];
+  const d = [];
+  for (const p of g.points) {
+    if (p.parent) d.push(`M${xy(radius(p.parent.radius), p.angle)}L${xy(radius(p.radius), p.angle)}`);
+  }
+  for (const arc of g.arcs) {
+    if (arc.end - arc.start > 1e-9) d.push(arcPath(cx, cy, radius(arc.radius), arc.start, arc.end));
+  }
+  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="0.8"/>`);
+  tracks.forEach((track, t) => {
+    const r = trackStart + t * (trackW + trackGap) + trackW / 2;
+    for (const run of runs(o.layout.tips, track.colorOf)) {
+      const a0 = g.start + run.start * g.step, a1 = g.start + (run.start + run.count) * g.step;
+      parts.push(`<path class="track" d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${esc(run.color)}" stroke-width="${trackW}"/>`);
+    }
+  });
+  if (labels) {
+    const fontSize = Math.max(3, Math.min(9, g.step * outer * 0.9));
+    for (const t of g.tips) {
+      const deg = ((((t.angle * 180) / Math.PI) % 360) + 360) % 360;
+      const flip = deg > 90 && deg < 270;
+      parts.push(`<text transform="translate(${xy(outer + 4, t.angle)}) rotate(${num(flip ? deg + 180 : deg)})" text-anchor="${flip ? 'end' : 'start'}" font-size="${num(fontSize)}" dy="${num(fontSize / 3)}">${esc(t.point.node.name)}</text>`);
+    }
+  }
+  if (unit) scaleBar(parts, margin, margin + 14, (unit * R) / g.outerRadius, unit);
+  parts.push(...lg.parts);
+  return { width, height, parts };
+}
+
+export function buildSvg(options) {
+  const body = options.mode === 'polar' ? polarSvg(options) : rectSvg(options);
+  const w = num(body.width), h = num(body.height);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" ${FONT}>\n<rect width="100%" height="100%" fill="#ffffff"/>\n${body.parts.join('\n')}\n</svg>\n`;
+}
