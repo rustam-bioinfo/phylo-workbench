@@ -1,0 +1,9 @@
+.inspector { position: absolute; top: 8px; right: 22px; width: min(290px, calc(100% - 40px)); max-height: calc(100% - 16px); overflow: auto; background: white; border: 1px solid #aebed0; border-radius: 8px; box-shadow: 0 8px 24px #12284033; padding: 10px; display: flex; flex-direction: column; gap: 8px; font-size: .82rem; z-index: 2; }
+.inspector[hidden] { display: none; }
+.inspector-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; font-weight: 600; overflow-wrap: anywhere; }
+.inspector-head button { padding: 2px 8px; font-size: .78rem; }
+.inspector dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
+.inspector dt { color: #45596f; }
+.inspector dd { margin: 0; overflow-wrap: anywhere; }
+.inspector-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.inspector-actions button { font-size: .8rem; padding: 4px 6px; }

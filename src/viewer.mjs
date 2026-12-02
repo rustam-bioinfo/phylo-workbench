@@ -4,6 +4,8 @@ import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { assignColors, MISSING_COLOR } from './palette.mjs';
+import { hitRect, hitPolar } from './hit-test.mjs';
+import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -86,13 +88,19 @@ tipResults.id = 'tip-results';
 tipResults.size = 5;
 sidebar.append(trackBox, legendBox, tipSearchLabel, tipStatus, tipResults);
 
+const inspector = document.createElement('div');
+inspector.className = 'inspector';
+inspector.hidden = true;
+scroll.parentElement.append(inspector);
+
 const polar = () => mode.value === 'polar';
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
-let project, geometry, frame = 0, drag, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
+let project, geometry, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
-let activeTracks = [], trackColors = new Map(), pinnedVariants = [];
+let activeTracks = [], trackColors = new Map(), pinnedVariants = [], selection = null;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+const formatNumber = n => String(Number(n.toPrecision(6)));
 
 async function populateColumns(file) {
   if (!file) return;
@@ -267,6 +275,11 @@ document.body.addEventListener('drop', async event => {
   if (assigned) el('project').showPopover();
 });
 
+function clearSelection() {
+  selection = null; focusedTip = ''; inspector.hidden = true; inspector.replaceChildren();
+  schedule();
+}
+
 function rebuildLayout() {
   if (!project) return;
   let tree = project.root;
@@ -275,6 +288,7 @@ function rebuildLayout() {
   project.layout = layoutTree(tree);
   tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
   geometry = undefined;
+  clearSelection();
   syncRows(rect.top);
   updateTipSearch();
   schedule();
@@ -317,6 +331,28 @@ fitButton.onclick = () => {
   schedule();
 };
 
+function rectFrame(w) {
+  const { maxX } = project.layout;
+  const gutter = Math.floor(w * .62), offset = scroll.scrollTop, stride = rect.stride;
+  const spanX = Math.max(1, gutter - 28) * rect.width;
+  return {
+    gutter, offset, stride, spanX, maxX,
+    xOf: p => 12 + rect.x + (maxX ? p.x / maxX : 0) * spanX,
+    yOf: row => (row + .5) * stride - offset,
+    rowAt: py => (py + offset) / stride
+  };
+}
+function circularFrame(w, h) {
+  const geom = ensureGeometry();
+  const trackCount = activeTracks.length, ringGap = 7;
+  const base = Math.max(12, Math.min(w, h) / 2 - 22 - trackCount * ringGap);
+  const ring = base * circle.scale, branchRadius = (base - 10) * circle.scale;
+  const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
+  const radius = r => geom.outerRadius ? r / geom.outerRadius * branchRadius : 0;
+  const outerRing = ring + (trackCount ? 4 + trackCount * ringGap : 2);
+  return { geom, trackCount, ringGap, ring, branchRadius, cx, cy, radius, outerRing };
+}
+
 function focusTip(id) {
   const tip = tipsById.get(id);
   if (!tip) return;
@@ -325,13 +361,10 @@ function focusTip(id) {
     rect.stride = Math.max(20, rect.stride); rect.fit = false; zoom.value = rect.stride;
     syncRows((tip.y + .5) * rect.stride - scroll.clientHeight / 2);
   } else {
-    const geom = ensureGeometry();
-    const { angle } = geom.tips[tip.y];
-    const w = scroll.clientWidth, h = scroll.clientHeight;
-    const base = Math.max(12, Math.min(w, h) / 2 - 22);
-    const ring = base * circle.scale;
-    circle.x = -ring * Math.cos(angle);
-    circle.y = -ring * Math.sin(angle);
+    const f = circularFrame(scroll.clientWidth, scroll.clientHeight);
+    const { angle } = f.geom.tips[tip.y];
+    circle.x = -f.ring * Math.cos(angle);
+    circle.y = -f.ring * Math.sin(angle);
   }
   schedule();
 }
@@ -365,13 +398,7 @@ function draw() {
   if (project) (polar() ? drawCircular : drawRectangular)(w, h);
 }
 function drawCircular(w, h) {
-  const geom = ensureGeometry();
-  const trackCount = activeTracks.length;
-  const ringGap = 7;
-  const base = Math.max(12, Math.min(w, h) / 2 - 22 - trackCount * ringGap);
-  const ring = base * circle.scale, branchRadius = (base - 10) * circle.scale;
-  const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
-  const radius = r => geom.outerRadius ? r / geom.outerRadius * branchRadius : 0;
+  const { geom, trackCount, ringGap, ring, branchRadius, cx, cy, radius, outerRing } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = .7;
   for (const p of geom.points) {
@@ -405,7 +432,6 @@ function drawCircular(w, h) {
     ctx.arc(cx, cy, ring, geom.start, geom.start + geom.step * geom.tips.length); ctx.stroke();
   }
 
-  const outerRing = ring + (trackCount ? 4 + trackCount * ringGap : 2);
   if (pinnedVariants.length) {
     const pinColors = assignColors(pinnedVariants);
     ctx.lineWidth = 1.6;
@@ -426,6 +452,12 @@ function drawCircular(w, h) {
     }
     ctx.stroke();
   }
+  if (selection) {
+    const a0 = geom.tips[selection.minY].angle - geom.step / 2;
+    const a1 = geom.tips[selection.maxY].angle + geom.step / 2;
+    ctx.beginPath(); ctx.strokeStyle = '#227b99'; ctx.lineWidth = 3;
+    ctx.arc(cx, cy, outerRing + 14, a0, a1); ctx.stroke();
+  }
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   if (activeId && tipsById.has(activeId)) {
     const { angle } = geom.tips[tipsById.get(activeId).y];
@@ -439,21 +471,24 @@ function drawCircular(w, h) {
 }
 function drawRectangular(w, h) {
   const { nodes, tips, maxX, mode: layoutMode } = project.layout;
-  const gutter = Math.floor(w * .62), offset = scroll.scrollTop, stride = rect.stride;
-  const spanX = Math.max(1, gutter - 28) * rect.width;
-  const x = p => 12 + rect.x + (maxX ? p.x / maxX : 0) * spanX;
-  const y = p => (p.y + .5) * stride - offset;
-  const yVal = row => (row + .5) * stride - offset;
+  const f = rectFrame(w);
+  const { gutter, offset, stride, spanX, xOf: x, yOf } = f;
+  const y = p => yOf(p.y);
   const showSupport = supportToggle.checked && stride >= 10;
   const minSup = Number(supportMin.value);
   const supportLabels = [];
+  if (selection) {
+    const top = yOf(selection.minY) - stride / 2, bottom = yOf(selection.maxY) + stride / 2;
+    ctx.fillStyle = 'rgba(34, 123, 153, 0.12)';
+    ctx.fillRect(0, top, w, bottom - top);
+  }
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, gutter, h); ctx.clip();
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = 1;
   if (nodes.length) {
     const stack = [nodes[0]];
     while (stack.length) {
       const p = stack.pop();
-      if (yVal(p.maxY) < 0 || yVal(p.minY) > h) continue;
+      if (yOf(p.maxY) < 0 || yOf(p.minY) > h) continue;
       const px = x(p), py = y(p);
       if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
       if (p.children.length) {
@@ -535,6 +570,7 @@ scroll.addEventListener('wheel', event => {
   schedule();
 }, { passive: false });
 scroll.addEventListener('pointerdown', event => {
+  downAt = { x: event.clientX, y: event.clientY };
   if (!project || event.pointerType !== 'mouse' || event.button !== 0 || event.target !== el('spacer') && event.offsetX >= scroll.clientWidth) return;
   drag = { id: event.pointerId, x: event.clientX, y: event.clientY, polar: polar(), left: polar() ? circle.x : rect.x, top: polar() ? circle.y : scroll.scrollTop };
   scroll.setPointerCapture(event.pointerId);
@@ -549,6 +585,90 @@ scroll.addEventListener('pointermove', event => {
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) scroll.addEventListener(name, () => { drag = undefined; });
 scroll.addEventListener('scroll', () => { if (!polar()) rect.top = scroll.scrollTop; schedule(); }, { passive: true });
 new ResizeObserver(() => { if (rect.fit && !polar()) fitRect(); schedule(); }).observe(scroll);
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement('a');
+  link.href = url; link.download = name;
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+function actionButton(text, onclick) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.textContent = text; button.onclick = () => onclick(button);
+  return button;
+}
+function renderInspector(hit) {
+  const point = hit.point, isTip = hit.kind === 'tip';
+  const ids = cladeTipIds(point);
+  const head = document.createElement('div');
+  head.className = 'inspector-head';
+  const title = document.createElement('span');
+  title.textContent = isTip ? ids[0] : `Clade: ${ids.length} tips`;
+  head.append(title, actionButton('Close', clearSelection));
+  const list = document.createElement('dl');
+  const add = (key, value) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = key; dd.textContent = value; list.append(dt, dd);
+  };
+  if (isTip) {
+    add(project.layout.mode === 'phylogram' ? 'Root-to-tip distance' : 'Root-to-tip edges', formatNumber(point.x));
+    const row = project.metadata.byTip.get(ids[0]);
+    if (row) for (const [key, value] of Object.entries(row)) add(key, value === '' ? '(empty)' : value);
+    else add('Metadata', 'No matching row');
+  } else {
+    if (point.node.name) add('Node label', point.node.name);
+    add('Tips', String(ids.length));
+    const counts = new Map();
+    let none = 0;
+    for (const id of ids) {
+      const v = variantsByTip.get(id);
+      if (v) counts.set(v, (counts.get(v) ?? 0) + 1); else none += 1;
+    }
+    const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([v, n]) => `${v} (${n})`);
+    if (none) top.push(`no variant (${none})`);
+    add(`${project.variantColumn} (top)`, top.join(', ') || 'none');
+  }
+  const actions = document.createElement('div');
+  actions.className = 'inspector-actions';
+  actions.append(actionButton(isTip ? 'Copy ID' : 'Copy tip IDs', async button => {
+    const label = button.textContent;
+    try { await navigator.clipboard.writeText(ids.join('\n')); button.textContent = 'Copied'; }
+    catch { button.textContent = 'Copy failed'; }
+    setTimeout(() => { button.textContent = label; }, 1200);
+  }));
+  if (!isTip) {
+    const headers = [project.idColumn, ...project.metadata.columns];
+    actions.append(
+      actionButton('Download TSV', () => download(`clade_${ids.length}_tips.tsv`, cladeTsv(headers, project.metadata.byTip, ids), 'text/tab-separated-values')),
+      actionButton('Download Newick', () => download(`clade_${ids.length}_tips.nwk`, `${cladeNewick(point)}\n`, 'text/plain'))
+    );
+  }
+  inspector.replaceChildren(head, list, actions);
+  inspector.hidden = false;
+}
+function inspect(hit) {
+  selection = hit.point;
+  focusedTip = hit.kind === 'tip' ? hit.point.node.name : '';
+  renderInspector(hit);
+  schedule();
+}
+scroll.addEventListener('click', event => {
+  if (!project) return;
+  if (downAt && Math.hypot(event.clientX - downAt.x, event.clientY - downAt.y) > 4) return;
+  const bounds = scroll.getBoundingClientRect();
+  const x = event.clientX - bounds.left, y = event.clientY - bounds.top;
+  if (x >= scroll.clientWidth) return;
+  let hit;
+  if (polar()) {
+    const f = circularFrame(scroll.clientWidth, scroll.clientHeight);
+    hit = hitPolar(f.geom, { cx: f.cx, cy: f.cy, radius: f.radius, ring: f.ring, outer: f.outerRing + 10 }, x, y);
+  } else {
+    hit = hitRect(project.layout, rectFrame(scroll.clientWidth), x, y);
+  }
+  if (hit) inspect(hit); else clearSelection();
+});
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && selection) clearSelection(); });
 
 function updateTipSearch() {
   if (!project) { tipResults.replaceChildren(); tipStatus.textContent = 'Enter a tip ID to jump.'; return; }
@@ -599,6 +719,7 @@ el('import').addEventListener('submit', async event => {
     const id = el('id').value.trim(), variant = el('variant').value.trim();
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
     project = importProject(tree, table, id, variant); geometry = undefined; focusedTip = '';
+    selection = null; inspector.hidden = true; inspector.replaceChildren();
     ladderSelect.value = 'none'; midpointToggle.checked = false;
     activeTracks = [variant]; pinnedVariants = [];
     buildTrackColors(); renderTracks(); renderLegend();
