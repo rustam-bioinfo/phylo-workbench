@@ -1,6 +1,8 @@
 import { layoutTree } from './layout.mjs';
 import { joinAnnotations } from './annotations.mjs';
 
+const NEGATIVE_EPSILON = -1e-6;
+
 export function parseNewick(text) {
   const tokens = /\s+|\[[^\]]*\]|'(?:''|[^'])*'|[(),:;]|[^\s(),:;\[\]']+/y;
   let offset = 0;
@@ -26,8 +28,9 @@ export function parseNewick(text) {
     if (token === ':') {
       token = read();
       if (token === null || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(token)) throw new Error('Invalid branch length');
-      node.length = Number(token);
-      if (!Number.isFinite(node.length) || node.length < 0) throw new Error('Invalid branch length');
+      const length = Number(token);
+      if (!Number.isFinite(length) || length < NEGATIVE_EPSILON) throw new Error('Invalid branch length');
+      node.length = length < 0 ? 0 : length;
       token = read();
     }
   }

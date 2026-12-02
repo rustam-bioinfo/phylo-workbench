@@ -10,6 +10,12 @@ test('joins exact quoted tip labels across clades in tree order', () => {
   assert.deepEqual(project.annotations.missing, ['x']);
 });
 
+test('clamps tiny negative floating-point branch lengths to zero', () => {
+  const tree = parseNewick('(a:-1e-9,b:2);');
+  assert.equal(tree.children[0].length, 0);
+  assert.equal(tree.children[1].length, 2);
+});
+
 test('rejects malformed or ambiguous input', () => {
   for (const tree of ['(a,);', '(a,b)', 'a;b;', 'a:Infinity;', 'a:-1;']) assert.throws(() => parseNewick(tree));
   assert.throws(() => importProject('a;', 'id\tv\na', 'id', 'v'), /line 2/);

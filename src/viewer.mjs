@@ -1,5 +1,6 @@
 import { importProject } from './import.mjs';
 import { circularGeometry } from './circular.mjs';
+import { findTips } from './tip-search.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -29,13 +30,36 @@ const fitButton = document.createElement('button');
 fitButton.textContent = 'Fit tree'; fitButton.disabled = true; toolbar.append(fitButton);
 const zoom = el('zoom');
 zoom.min = '0.001'; zoom.max = '80'; zoom.step = 'any';
+
+const sidebar = document.querySelector('.variants');
+const tipSearchLabel = document.createElement('label');
+const tipSearch = document.createElement('input');
+Object.assign(tipSearch, { id: 'tip-search', type: 'search', placeholder: 'Find genome / tip ID' });
+tipSearchLabel.append('Find tip ID', tipSearch);
+const tipStatus = document.createElement('p');
+tipStatus.id = 'tip-status';
+tipStatus.setAttribute('role', 'status');
+tipStatus.textContent = 'Enter a tip ID to jump.';
+const tipResults = document.createElement('select');
+tipResults.id = 'tip-results';
+tipResults.size = 6;
+sidebar.append(tipSearchLabel, tipStatus, tipResults);
+
 const polar = () => mode.value === 'polar';
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
-let project, geometry, frame = 0, drag, selected = '', matches = [], hits = new Set(), cursor = -1;
+let project, geometry, frame = 0, drag, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 
+function ensureGeometry() {
+  geometry ??= circularGeometry(project.layout, {
+    rotation: Number(rotation.value),
+    sweep: Number(sweep.value),
+    branchLengths: lengths.checked
+  });
+  return geometry;
+}
 function schedule() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
 }
@@ -64,6 +88,25 @@ fitButton.onclick = () => {
   schedule();
 };
 
+function focusTip(id) {
+  const tip = tipsById.get(id);
+  if (!tip) return;
+  focusedTip = id;
+  if (!polar()) {
+    rect.stride = Math.max(20, rect.stride); rect.fit = false; zoom.value = rect.stride;
+    syncRows((tip.y + .5) * rect.stride - scroll.clientHeight / 2);
+  } else {
+    const geom = ensureGeometry();
+    const { angle } = geom.tips[tip.y];
+    const w = scroll.clientWidth, h = scroll.clientHeight;
+    const base = Math.max(12, Math.min(w, h) / 2 - 22);
+    const ring = base * circle.scale;
+    circle.x = -ring * Math.cos(angle);
+    circle.y = -ring * Math.sin(angle);
+  }
+  schedule();
+}
+
 function draw() {
   const w = scroll.clientWidth, h = scroll.clientHeight, dpr = devicePixelRatio || 1;
   if (!w || !h) return;
@@ -74,62 +117,71 @@ function draw() {
   if (project) (polar() ? drawCircular : drawRectangular)(w, h);
 }
 function drawCircular(w, h) {
-  geometry ??= circularGeometry(project.layout, { rotation: Number(rotation.value), sweep: Number(sweep.value), branchLengths: lengths.checked });
+  const geom = ensureGeometry();
   const base = Math.max(12, Math.min(w, h) / 2 - 22);
   const ring = base * circle.scale, branchRadius = (base - 10) * circle.scale;
   const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
-  const radius = r => geometry.outerRadius ? r / geometry.outerRadius * branchRadius : 0;
+  const radius = r => geom.outerRadius ? r / geom.outerRadius * branchRadius : 0;
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = .7;
-  for (const p of geometry.points) {
+  for (const p of geom.points) {
     if (!p.parent) continue;
     ctx.moveTo(...xy(radius(p.parent.radius), p.angle)); ctx.lineTo(...xy(radius(p.radius), p.angle));
   }
-  for (const arc of geometry.arcs) {
+  for (const arc of geom.arcs) {
     const r = radius(arc.radius);
     ctx.moveTo(...xy(r, arc.start)); ctx.arc(cx, cy, r, arc.start, arc.end);
   }
   ctx.stroke(); ctx.beginPath(); ctx.strokeStyle = '#bdcbd9'; ctx.lineWidth = 2;
-  ctx.arc(cx, cy, ring, geometry.start, geometry.start + geometry.step * geometry.tips.length); ctx.stroke();
+  ctx.arc(cx, cy, ring, geom.start, geom.start + geom.step * geom.tips.length); ctx.stroke();
   ctx.beginPath(); ctx.strokeStyle = '#b54a04';
   for (const id of matches) {
-    const { angle } = geometry.tips[tipsById.get(id).y];
+    const { angle } = geom.tips[tipsById.get(id).y];
     ctx.moveTo(...xy(ring - 3, angle)); ctx.lineTo(...xy(ring + 4, angle));
   }
   ctx.stroke();
-  if (cursor >= 0) {
-    const { angle } = geometry.tips[tipsById.get(matches[cursor]).y];
+  const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
+  if (activeId && tipsById.has(activeId)) {
+    const { angle } = geom.tips[tipsById.get(activeId).y];
     ctx.beginPath(); ctx.fillStyle = '#772900'; ctx.arc(...xy(ring + 8, angle), 4, 0, 2 * Math.PI); ctx.fill();
   }
   ctx.font = '12px system-ui'; ctx.fillStyle = '#45596f';
-  ctx.fillText(geometry.mode === 'phylogram' ? 'Input branch lengths' : 'Unit edges', 12, 16);
+  ctx.fillText(geom.mode === 'phylogram' ? 'Input branch lengths' : 'Unit edges', 12, 16);
 }
 function drawRectangular(w, h) {
   const { nodes, tips, maxX } = project.layout;
   const gutter = Math.floor(w * .62), offset = scroll.scrollTop, stride = rect.stride;
   const x = p => 12 + rect.x + (maxX ? p.x / maxX : 0) * Math.max(1, gutter - 28) * rect.width;
   const y = p => (p.y + .5) * stride - offset;
+  const yVal = row => (row + .5) * stride - offset;
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, gutter, h); ctx.clip();
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = 1;
-  for (const p of nodes) {
-    const px = x(p), py = y(p);
-    if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
-    if (p.children.length) {
-      const a = y(p.children[0]), b = y(p.children.at(-1));
-      if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
+  if (nodes.length) {
+    const stack = [nodes[0]];
+    while (stack.length) {
+      const p = stack.pop();
+      if (yVal(p.maxY) < 0 || yVal(p.minY) > h) continue;
+      const px = x(p), py = y(p);
+      if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
+      if (p.children.length) {
+        const a = y(p.children[0]), b = y(p.children.at(-1));
+        if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
+        for (let i = p.children.length; i > 0; i -= 1) stack.push(p.children[i - 1]);
+      }
     }
   }
   ctx.stroke(); ctx.restore();
   ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
+  const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   const first = Math.max(0, Math.floor(offset / stride));
   const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
   for (let i = first; i < last; i += 1) {
     const p = tips[i], id = p.node.name, py = y(p), variant = variantsByTip.get(id);
-    const hit = hits.has(id), active = id === matches[cursor];
-    if (stride < 2 && !hit) continue;
+    const hit = hits.has(id), active = id === activeId;
+    if (stride < 2 && !hit && !active) continue;
     if (active && stride >= 2) { ctx.fillStyle = '#fff0d6'; ctx.fillRect(gutter, py - stride / 2, w - gutter, stride); }
     ctx.fillStyle = active ? '#772900' : hit ? '#b54a04' : variant ? '#287687' : '#a9b5c5';
-    const markerHeight = hit ? Math.max(2, Math.min(8, stride)) : Math.min(8, stride);
+    const markerHeight = (hit || active) ? Math.max(2, Math.min(8, stride)) : Math.min(8, stride);
     ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : hit ? 10 : 5, markerHeight);
     if (stride >= 14) { ctx.fillStyle = '#17283d'; ctx.fillText(`${id}${variant ? ' · ' + variant : ''}`, gutter + 22, py); }
   }
@@ -176,6 +228,18 @@ for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) scroll.
 scroll.addEventListener('scroll', () => { if (!polar()) rect.top = scroll.scrollTop; schedule(); }, { passive: true });
 new ResizeObserver(() => { if (rect.fit && !polar()) fitRect(); schedule(); }).observe(scroll);
 
+function updateTipSearch() {
+  if (!project) { tipResults.replaceChildren(); tipStatus.textContent = 'Enter a tip ID to jump.'; return; }
+  const { results, total } = findTips(project.layout.tips, tipSearch.value);
+  tipResults.replaceChildren(...results.map(tip => {
+    const id = tip.node.name, variant = variantsByTip.get(id);
+    return new Option(variant ? `${id} · ${variant}` : id, id);
+  }));
+  tipStatus.textContent = !tipSearch.value.trim()
+    ? 'Enter a tip ID to jump.'
+    : total ? `Showing ${results.length} of ${total} matching tips` : 'No matching tips.';
+}
+
 function updateCatalog() {
   const query = el('search').value.toLowerCase();
   const entries = [...(project?.annotations.variants ?? [])].filter(([id]) => id === selected || id.toLowerCase().includes(query));
@@ -184,7 +248,7 @@ function updateCatalog() {
   el('catalog').value = selected;
 }
 function selectVariant(id) {
-  selected = id; matches = project?.annotations.variants.get(id) ?? []; hits = new Set(matches); cursor = -1;
+  selected = id; matches = project?.annotations.variants.get(id) ?? []; hits = new Set(matches); cursor = -1; focusedTip = '';
   el('prev').disabled = el('next').disabled = !matches.length;
   el('match').textContent = id ? `${id}: ${matches.length} matching tips` : 'No variant selected.';
   schedule();
@@ -193,26 +257,23 @@ function jump(step) {
   if (!matches.length) return;
   cursor = cursor < 0 ? (step > 0 ? 0 : matches.length - 1) : (cursor + step + matches.length) % matches.length;
   const id = matches[cursor];
-  if (!polar()) {
-    rect.stride = Math.max(20, rect.stride); rect.fit = false; zoom.value = rect.stride;
-    syncRows((tipsById.get(id).y + .5) * rect.stride - scroll.clientHeight / 2);
-  }
-  el('match').textContent = `${selected}: ${cursor + 1} of ${matches.length} · ${id}`; schedule();
+  focusTip(id);
+  el('match').textContent = `${selected}: ${cursor + 1} of ${matches.length} · ${id}`;
 }
 el('import').addEventListener('submit', async event => {
   event.preventDefault();
   const button = event.submitter; button.disabled = true;
   try {
-    const id = el('id').value, variant = el('variant').value;
+    const id = el('id').value.trim(), variant = el('variant').value.trim();
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
-    project = importProject(tree, table, id, variant); geometry = undefined;
+    project = importProject(tree, table, id, variant); geometry = undefined; focusedTip = '';
     const { layout, annotations } = project;
     tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
     variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
     Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
     Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
     el('report').textContent = `${layout.tips.length} tips · ${layout.mode} input layout · ${annotations.unmatched.length} unmatched tips · ${annotations.missing.length} empty variants · ${annotations.unused.length} unused metadata IDs · ${annotations.variants.size} distinct variants`;
-    el('search').value = ''; selectVariant(''); updateCatalog(); syncMode();
+    el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
     fitButton.disabled = false; el('project').hidePopover();
   } catch (error) {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
@@ -224,5 +285,7 @@ widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth *
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
 el('search').oninput = updateCatalog;
 el('catalog').onchange = event => selectVariant(event.target.value);
+tipSearch.oninput = updateTipSearch;
+tipResults.onchange = event => { if (event.target.value) focusTip(event.target.value); };
 el('prev').onclick = () => jump(-1); el('next').onclick = () => jump(1);
 syncMode();
