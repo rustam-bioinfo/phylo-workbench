@@ -1,4 +1,4 @@
-import { importProject } from './import.mjs';
+import { importProject, previewTableHeaders } from './import.mjs';
 import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
 
@@ -51,6 +51,111 @@ const circle = { x: 0, y: 0, scale: 1 };
 let project, geometry, frame = 0, drag, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+
+async function populateColumns(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const { headers } = previewTableHeaders(text);
+    const idSelect = el('id'), variantSelect = el('variant');
+    idSelect.replaceChildren(...headers.map(h => new Option(h, h)));
+    variantSelect.replaceChildren(...headers.map(h => new Option(h, h)));
+    const defaultId = headers.find(h => /^(id|tip|genome|accession|sample|strain|name)$/i.test(h)) ?? headers[0];
+    const defaultVariant = headers.find(h => h !== defaultId && /^(variant|allele|cluster|lineage|type|group)$/i.test(h))
+      ?? headers.find(h => h !== defaultId)
+      ?? headers[0];
+    idSelect.value = defaultId;
+    variantSelect.value = defaultVariant;
+  } catch (error) {
+    el('report').textContent = `Table header error: ${error.message}`;
+  }
+}
+
+function renderAudit(annotations) {
+  const audit = el('audit'), summary = el('audit-summary'), body = el('audit-body');
+  const groups = [
+    ['Unmatched tips', annotations.unmatched],
+    ['Empty variants', annotations.missing],
+    ['Unused metadata IDs', annotations.unused]
+  ];
+  const totalIssues = groups.reduce((sum, [, items]) => sum + items.length, 0);
+  audit.hidden = false;
+  summary.textContent = totalIssues
+    ? `Import audit (${totalIssues} items to review)`
+    : 'Import audit (all tips matched with non-empty variants)';
+  body.replaceChildren(...groups.map(([title, items]) => {
+    const box = document.createElement('div');
+    box.className = 'audit-group';
+    const head = document.createElement('div');
+    head.className = 'audit-head';
+    const heading = document.createElement('span');
+    heading.textContent = `${title} (${items.length})`;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Copy IDs';
+    copy.disabled = !items.length;
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(items.join('\n'));
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy IDs'; }, 1200);
+      } catch {
+        copy.textContent = 'Copy failed';
+      }
+    };
+    head.append(heading, copy);
+    const list = document.createElement('ul');
+    list.className = 'audit-list';
+    const preview = items.slice(0, 100);
+    for (const item of preview) {
+      const li = document.createElement('li');
+      li.textContent = item;
+      list.append(li);
+    }
+    if (items.length > preview.length) {
+      const more = document.createElement('li');
+      more.textContent = `... and ${items.length - preview.length} more`;
+      list.append(more);
+    }
+    if (!items.length) {
+      const none = document.createElement('li');
+      none.textContent = 'None';
+      list.append(none);
+    }
+    box.append(head, list);
+    return box;
+  }));
+}
+
+function assignFile(input, file) {
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+}
+
+document.body.addEventListener('dragover', event => {
+  event.preventDefault();
+  document.body.classList.add('drop-active');
+});
+document.body.addEventListener('dragleave', event => {
+  if (event.relatedTarget === null) document.body.classList.remove('drop-active');
+});
+document.body.addEventListener('drop', async event => {
+  event.preventDefault();
+  document.body.classList.remove('drop-active');
+  const files = [...(event.dataTransfer?.files ?? [])];
+  if (!files.length) return;
+  let assigned = false;
+  for (const file of files) {
+    const lower = file.name.toLowerCase();
+    if (/\.(nwk|newick|tree|treefile)$/.test(lower)) {
+      assignFile(el('tree'), file); assigned = true;
+    } else if (/\.(tsv|csv|txt)$/.test(lower)) {
+      assignFile(el('table'), file); await populateColumns(file); assigned = true;
+    }
+  }
+  if (assigned) el('project').showPopover();
+});
 
 function ensureGeometry() {
   geometry ??= circularGeometry(project.layout, {
@@ -260,6 +365,7 @@ function jump(step) {
   focusTip(id);
   el('match').textContent = `${selected}: ${cursor + 1} of ${matches.length} · ${id}`;
 }
+el('table').addEventListener('change', event => populateColumns(event.target.files[0]));
 el('import').addEventListener('submit', async event => {
   event.preventDefault();
   const button = event.submitter; button.disabled = true;
@@ -273,6 +379,7 @@ el('import').addEventListener('submit', async event => {
     Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
     Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
     el('report').textContent = `${layout.tips.length} tips · ${layout.mode} input layout · ${annotations.unmatched.length} unmatched tips · ${annotations.missing.length} empty variants · ${annotations.unused.length} unused metadata IDs · ${annotations.variants.size} distinct variants`;
+    renderAudit(annotations);
     el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
     fitButton.disabled = false; el('project').hidePopover();
   } catch (error) {

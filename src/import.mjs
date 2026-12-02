@@ -3,6 +3,46 @@ import { joinAnnotations } from './annotations.mjs';
 
 const NEGATIVE_EPSILON = -1e-6;
 
+export function detectDelimiter(headerLine) {
+  if (headerLine.includes('\t')) return '\t';
+  if (headerLine.includes(',')) return ',';
+  return '\t';
+}
+
+export function parseDelimitedRow(line, delimiter) {
+  if (delimiter !== ',') return line.split(delimiter);
+  const fields = [];
+  let field = '', quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { field += '"'; i += 1; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === '') {
+      quoted = true;
+    } else if (ch === ',') {
+      fields.push(field); field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw new Error('Unterminated quoted CSV field');
+  fields.push(field);
+  return fields;
+}
+
+export function previewTableHeaders(text) {
+  const cleaned = text.replace(/^\uFEFF/, '');
+  const firstLine = cleaned.split(/\r?\n/, 1)[0] ?? '';
+  const delimiter = detectDelimiter(firstLine);
+  const headers = parseDelimitedRow(firstLine, delimiter);
+  if (headers.some(value => !value) || new Set(headers).size !== headers.length) {
+    throw new Error('Empty or duplicate table headers');
+  }
+  return { headers, delimiter };
+}
+
 export function parseNewick(text) {
   const tokens = /\s+|\[[^\]]*\]|'(?:''|[^'])*'|[(),:;]|[^\s(),:;\[\]']+/y;
   let offset = 0;
@@ -53,16 +93,18 @@ export function parseNewick(text) {
   }
 }
 
-export function importProject(newick, tsv, idColumn, variantColumn) {
-  const lines = tsv.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const headers = lines.shift().split('\t');
-  if (headers.some(value => !value) || new Set(headers).size !== headers.length) throw new Error('Empty or duplicate TSV headers');
+export function importProject(newick, tableText, idColumn, variantColumn) {
+  const lines = tableText.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const headerLine = lines.shift() ?? '';
+  const delimiter = detectDelimiter(headerLine);
+  const headers = parseDelimitedRow(headerLine, delimiter);
+  if (headers.some(value => !value) || new Set(headers).size !== headers.length) throw new Error('Empty or duplicate table headers');
   const id = headers.indexOf(idColumn), variant = headers.indexOf(variantColumn);
   if (id < 0 || variant < 0 || id === variant) throw new Error('Select distinct ID and variant columns');
   const records = lines.flatMap((line, i) => {
     if (line === '') return [];
-    const fields = line.split('\t');
-    if (fields.length !== headers.length) throw new Error(`Incorrect TSV field count on line ${i + 2}`);
+    const fields = parseDelimitedRow(line, delimiter);
+    if (fields.length !== headers.length) throw new Error(`Incorrect table field count on line ${i + 2}`);
     return [{ id: fields[id], variant: fields[variant] }];
   });
   const layout = layoutTree(parseNewick(newick));
