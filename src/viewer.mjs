@@ -4,132 +4,183 @@ import { circularGeometry } from './circular.mjs';
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
 const toolbar = el('zoom').closest('.panel-head');
-function control(label, input) {
-  const wrapper = document.createElement('label');
-  wrapper.append(label, input);
-  toolbar.append(wrapper);
-  return wrapper;
+toolbar.style.flexWrap = 'wrap';
+function control(text, input) {
+  const label = document.createElement('label');
+  label.append(text, input); toolbar.append(label);
+  return label;
+}
+function range(text, min, max, value) {
+  const input = document.createElement('input');
+  Object.assign(input, { type: 'range', min, max, value });
+  return [input, control(text, input)];
 }
 const mode = document.createElement('select');
 mode.append(new Option('Rectangular', 'rect'), new Option('Circular / fan', 'polar'));
 control('Layout', mode);
-function range(label, min, max, value) {
-  const input = document.createElement('input');
-  Object.assign(input, { type: 'range', min, max, value });
-  return [input, control(label, input)];
-}
 const [rotation, rotationLabel] = range('Rotation', 0, 360, 0);
 const [sweep, sweepLabel] = range('Arc angle', 90, 360, 360);
+const [widthZoom, widthLabel] = range('Branch width', 1, 16, 1);
+widthZoom.step = '0.1';
 const lengths = document.createElement('input');
 Object.assign(lengths, { type: 'checkbox', checked: true });
 const lengthLabel = control('Use branch lengths', lengths);
-let project, columns = new Map(), selected = '', matches = [], hits = new Set(), cursor = -1;
-let stride = 20, frame = 0, rectTop = 0, geometry;
+const fitButton = document.createElement('button');
+fitButton.textContent = 'Fit tree'; fitButton.disabled = true; toolbar.append(fitButton);
+const zoom = el('zoom');
+zoom.min = '0.001'; zoom.max = '80'; zoom.step = 'any';
 const polar = () => mode.value === 'polar';
+const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
+const circle = { x: 0, y: 0, scale: 1 };
+let project, geometry, frame = 0, drag, selected = '', matches = [], hits = new Set(), cursor = -1;
+let variantsByTip = new Map(), tipsById = new Map();
+const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 
 function schedule() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
 }
-function syncView() {
-  for (const label of [rotationLabel, sweepLabel, lengthLabel]) label.hidden = !polar();
-  el('zoom').closest('label').hidden = polar();
-  el('zoom').closest('label').style.display = polar() ? 'none' : '';
-  scroll.style.overflowY = polar() ? 'hidden' : '';
-  el('spacer').style.height = `${polar() ? 0 : (project?.layout.tips.length ?? 0) * stride}px`;
-  if (!polar()) scroll.scrollTop = rectTop;
-  schedule();
+function syncRows(top = rect.top) {
+  el('spacer').style.height = `${polar() ? 0 : (project?.layout.tips.length ?? 0) * rect.stride}px`;
+  if (!polar()) { scroll.scrollTop = top; rect.top = scroll.scrollTop; }
 }
+function syncMode() {
+  rotationLabel.hidden = sweepLabel.hidden = lengthLabel.hidden = !polar();
+  widthLabel.hidden = polar();
+  zoom.closest('label').style.display = polar() ? 'none' : '';
+  document.querySelector('.track-head').hidden = polar();
+  document.querySelector('.track-head').style.display = polar() ? 'none' : '';
+  scroll.style.overflowY = polar() ? 'hidden' : '';
+  syncRows(); schedule();
+}
+function fitRect() {
+  if (!project || polar()) return;
+  rect.stride = Math.min(20, scroll.clientHeight / project.layout.tips.length);
+  rect.x = rect.top = 0; rect.width = 1; rect.fit = true;
+  zoom.value = rect.stride; widthZoom.value = 1; syncRows(0);
+}
+fitButton.onclick = () => {
+  if (polar()) Object.assign(circle, { x: 0, y: 0, scale: 1 });
+  else fitRect();
+  schedule();
+};
 
 function draw() {
-  const width = scroll.clientWidth, height = scroll.clientHeight, ratio = devicePixelRatio || 1;
-  if (!width || !height) return;
-  const w = Math.round(width * ratio), h = Math.round(height * ratio);
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  if (!project) return;
-  if (polar()) drawCircular(width, height);
-  else drawRectangular(width, height);
+  const w = scroll.clientWidth, h = scroll.clientHeight, dpr = devicePixelRatio || 1;
+  if (!w || !h) return;
+  const pixelsX = Math.round(w * dpr), pixelsY = Math.round(h * dpr);
+  if (canvas.width !== pixelsX || canvas.height !== pixelsY) { canvas.width = pixelsX; canvas.height = pixelsY; }
+  canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  if (project) (polar() ? drawCircular : drawRectangular)(w, h);
 }
-
-function drawCircular(width, height) {
+function drawCircular(w, h) {
   geometry ??= circularGeometry(project.layout, { rotation: Number(rotation.value), sweep: Number(sweep.value), branchLengths: lengths.checked });
-  const ring = Math.max(1, Math.min(width, height) / 2 - 22);
-  const scale = geometry.outerRadius ? Math.max(0, ring - 12) / geometry.outerRadius : 0;
-  const cx = width / 2, cy = height / 2;
-  const coords = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
-  ctx.beginPath();
-  ctx.strokeStyle = '#60738c';
-  ctx.lineWidth = .65;
+  const base = Math.max(12, Math.min(w, h) / 2 - 22);
+  const ring = base * circle.scale, branchRadius = (base - 10) * circle.scale;
+  const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
+  const radius = r => geometry.outerRadius ? r / geometry.outerRadius * branchRadius : 0;
+  const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = .7;
   for (const p of geometry.points) {
     if (!p.parent) continue;
-    ctx.moveTo(...coords(p.parent.radius * scale, p.angle));
-    ctx.lineTo(...coords(p.radius * scale, p.angle));
+    ctx.moveTo(...xy(radius(p.parent.radius), p.angle)); ctx.lineTo(...xy(radius(p.radius), p.angle));
   }
   for (const arc of geometry.arcs) {
-    const r = arc.radius * scale;
-    ctx.moveTo(...coords(r, arc.start));
-    ctx.arc(cx, cy, r, arc.start, arc.end);
+    const r = radius(arc.radius);
+    ctx.moveTo(...xy(r, arc.start)); ctx.arc(cx, cy, r, arc.start, arc.end);
+  }
+  ctx.stroke(); ctx.beginPath(); ctx.strokeStyle = '#bdcbd9'; ctx.lineWidth = 2;
+  ctx.arc(cx, cy, ring, geometry.start, geometry.start + geometry.step * geometry.tips.length); ctx.stroke();
+  ctx.beginPath(); ctx.strokeStyle = '#b54a04';
+  for (const id of matches) {
+    const { angle } = geometry.tips[tipsById.get(id).y];
+    ctx.moveTo(...xy(ring - 3, angle)); ctx.lineTo(...xy(ring + 4, angle));
   }
   ctx.stroke();
-  ctx.beginPath();
-  ctx.strokeStyle = '#bdcbd9';
-  ctx.lineWidth = 2;
-  ctx.arc(cx, cy, ring, geometry.start, geometry.start + geometry.step * geometry.tips.length);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.strokeStyle = '#b54a04';
-  for (const tip of geometry.tips) {
-    if (!hits.has(tip.point.node.name)) continue;
-    ctx.moveTo(...coords(ring - 3, tip.angle));
-    ctx.lineTo(...coords(ring + 4, tip.angle));
+  if (cursor >= 0) {
+    const { angle } = geometry.tips[tipsById.get(matches[cursor]).y];
+    ctx.beginPath(); ctx.fillStyle = '#772900'; ctx.arc(...xy(ring + 8, angle), 4, 0, 2 * Math.PI); ctx.fill();
   }
-  ctx.stroke();
-  const active = matches[cursor];
-  if (active !== undefined) {
-    const tip = geometry.tips[project.tipById.get(active).y];
-    ctx.beginPath();
-    ctx.fillStyle = '#772900';
-    ctx.arc(...coords(ring + 8, tip.angle), 4, 0, 2 * Math.PI);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#45596f';
-  ctx.font = '12px system-ui';
+  ctx.font = '12px system-ui'; ctx.fillStyle = '#45596f';
   ctx.fillText(geometry.mode === 'phylogram' ? 'Input branch lengths' : 'Unit edges', 12, 16);
 }
-
-function drawRectangular(width, height) {
+function drawRectangular(w, h) {
   const { nodes, tips, maxX } = project.layout;
-  const labelX = Math.floor(width * .62), offset = scroll.scrollTop;
-  const x = p => 12 + (maxX ? p.x / maxX : 0) * Math.max(1, labelX - 28);
+  const gutter = Math.floor(w * .62), offset = scroll.scrollTop, stride = rect.stride;
+  const x = p => 12 + rect.x + (maxX ? p.x / maxX : 0) * Math.max(1, gutter - 28) * rect.width;
   const y = p => (p.y + .5) * stride - offset;
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, gutter, h); ctx.clip();
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = 1;
   for (const p of nodes) {
-    const py = y(p), px = x(p);
-    if (p.parent && py >= 0 && py <= height) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
+    const px = x(p), py = y(p);
+    if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
     if (p.children.length) {
       const a = y(p.children[0]), b = y(p.children.at(-1));
-      if (b >= 0 && a <= height) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(height, b)); }
+      if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
     }
   }
-  ctx.stroke();
+  ctx.stroke(); ctx.restore();
   ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
-  for (let i = Math.floor(offset / stride); i < Math.min(tips.length, Math.ceil((offset + height) / stride)); i += 1) {
-    const p = tips[i], name = p.node.name, py = y(p), variant = columns.get(name), hit = hits.has(name);
-    if (name === matches[cursor]) { ctx.fillStyle = '#fff0d6'; ctx.fillRect(labelX, py - stride / 2, width - labelX, stride); }
-    ctx.fillStyle = hit ? '#b54a04' : variant ? '#287687' : '#a9b5c5';
-    ctx.fillRect(labelX + 3, py - Math.min(4, stride / 2), hit ? 10 : 5, Math.min(8, stride));
-    if (stride >= 14) { ctx.fillStyle = '#17283d'; ctx.fillText(`${name}${variant ? '  ·  ' + variant : ''}`, labelX + 18, py); }
+  const first = Math.max(0, Math.floor(offset / stride));
+  const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
+  for (let i = first; i < last; i += 1) {
+    const p = tips[i], id = p.node.name, py = y(p), variant = variantsByTip.get(id);
+    const hit = hits.has(id), active = id === matches[cursor];
+    if (stride < 2 && !hit) continue;
+    if (active && stride >= 2) { ctx.fillStyle = '#fff0d6'; ctx.fillRect(gutter, py - stride / 2, w - gutter, stride); }
+    ctx.fillStyle = active ? '#772900' : hit ? '#b54a04' : variant ? '#287687' : '#a9b5c5';
+    const markerHeight = hit ? Math.max(2, Math.min(8, stride)) : Math.min(8, stride);
+    ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : hit ? 10 : 5, markerHeight);
+    if (stride >= 14) { ctx.fillStyle = '#17283d'; ctx.fillText(`${id}${variant ? ' · ' + variant : ''}`, gutter + 22, py); }
   }
   ctx.textBaseline = 'alphabetic';
 }
+
+function setStride(value, anchor) {
+  const row = (scroll.scrollTop + anchor) / rect.stride;
+  rect.stride = value; rect.fit = false; zoom.value = value;
+  syncRows(row * value - anchor); schedule();
+}
+function setWidth(value, anchor) {
+  rect.x = anchor - 12 - (anchor - 12 - rect.x) * value / rect.width;
+  rect.width = value; rect.fit = false; widthZoom.value = value; schedule();
+}
+scroll.addEventListener('wheel', event => {
+  if (!project || (!polar() && !event.ctrlKey && !event.shiftKey)) return;
+  event.preventDefault();
+  const bounds = scroll.getBoundingClientRect();
+  const x = event.clientX - bounds.left, y = event.clientY - bounds.top;
+  const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroll.clientHeight : 1;
+  const factor = Math.exp(clamp(-event.deltaY * units * .003, -.6, .6));
+  if (polar()) {
+    const next = clamp(circle.scale * factor, .25, 32), ratio = next / circle.scale;
+    const ax = x - scroll.clientWidth / 2, ay = y - scroll.clientHeight / 2;
+    circle.x = ax - (ax - circle.x) * ratio; circle.y = ay - (ay - circle.y) * ratio; circle.scale = next;
+  } else if (event.shiftKey) setWidth(clamp(rect.width * factor, 1, 16), x);
+  else setStride(clamp(rect.stride * factor, Math.min(.001, rect.stride), 80), y);
+  schedule();
+}, { passive: false });
+scroll.addEventListener('pointerdown', event => {
+  if (!project || event.pointerType !== 'mouse' || event.button !== 0 || event.target !== el('spacer') && event.offsetX >= scroll.clientWidth) return;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, polar: polar(), left: polar() ? circle.x : rect.x, top: polar() ? circle.y : scroll.scrollTop };
+  scroll.setPointerCapture(event.pointerId);
+});
+scroll.addEventListener('pointermove', event => {
+  if (!drag || drag.id !== event.pointerId) return;
+  const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+  if (drag.polar) { circle.x = drag.left + dx; circle.y = drag.top + dy; }
+  else { rect.x = drag.left + dx; rect.fit = false; scroll.scrollTop = drag.top - dy; rect.top = scroll.scrollTop; }
+  schedule();
+});
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) scroll.addEventListener(name, () => { drag = undefined; });
+scroll.addEventListener('scroll', () => { if (!polar()) rect.top = scroll.scrollTop; schedule(); }, { passive: true });
+new ResizeObserver(() => { if (rect.fit && !polar()) fitRect(); schedule(); }).observe(scroll);
 
 function updateCatalog() {
   const query = el('search').value.toLowerCase();
   const entries = [...(project?.annotations.variants ?? [])].filter(([id]) => id === selected || id.toLowerCase().includes(query));
   entries.sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-  el('catalog').replaceChildren(new Option('No selection', ''), ...entries.map(([id, tips]) => new Option(`${id} (${tips.length})`, id)));
+  el('catalog').replaceChildren(new Option('No selection', ''), ...entries.map(([id, ids]) => new Option(`${id} (${ids.length})`, id)));
   el('catalog').value = selected;
 }
 function selectVariant(id) {
@@ -141,48 +192,37 @@ function selectVariant(id) {
 function jump(step) {
   if (!matches.length) return;
   cursor = cursor < 0 ? (step > 0 ? 0 : matches.length - 1) : (cursor + step + matches.length) % matches.length;
-  const name = matches[cursor];
+  const id = matches[cursor];
   if (!polar()) {
-    if (stride < 14) { stride = 20; el('zoom').value = stride; syncView(); }
-    scroll.scrollTop = (project.tipById.get(name).y + .5) * stride - scroll.clientHeight / 2;
+    rect.stride = Math.max(20, rect.stride); rect.fit = false; zoom.value = rect.stride;
+    syncRows((tipsById.get(id).y + .5) * rect.stride - scroll.clientHeight / 2);
   }
-  el('match').textContent = `${selected}: ${cursor + 1} of ${matches.length} · ${name}`;
-  schedule();
+  el('match').textContent = `${selected}: ${cursor + 1} of ${matches.length} · ${id}`; schedule();
 }
-
 el('import').addEventListener('submit', async event => {
   event.preventDefault();
   const button = event.submitter; button.disabled = true;
   try {
     const id = el('id').value, variant = el('variant').value;
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
-    const next = importProject(tree, table, id, variant);
-    next.tipById = new Map(next.layout.tips.map(point => [point.node.name, point]));
-    project = next; geometry = undefined; rectTop = 0;
+    project = importProject(tree, table, id, variant); geometry = undefined;
     const { layout, annotations } = project;
-    columns = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
+    tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
+    variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
+    Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
+    Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
     el('report').textContent = `${layout.tips.length} tips · ${layout.mode} input layout · ${annotations.unmatched.length} unmatched tips · ${annotations.missing.length} empty variants · ${annotations.unused.length} unused metadata IDs · ${annotations.variants.size} distinct variants`;
-    el('search').value = ''; selectVariant(''); updateCatalog(); syncView();
-    el('project').hidePopover();
+    el('search').value = ''; selectVariant(''); updateCatalog(); syncMode();
+    fitButton.disabled = false; el('project').hidePopover();
   } catch (error) {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
   } finally { button.disabled = false; }
 });
-
-mode.onchange = () => { if (polar()) rectTop = scroll.scrollTop; syncView(); };
+mode.onchange = () => { drag = undefined; syncMode(); if (rect.fit && !polar()) fitRect(); };
 for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; schedule(); };
+widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
+zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
 el('search').oninput = updateCatalog;
 el('catalog').onchange = event => selectVariant(event.target.value);
-el('prev').onclick = () => jump(-1);
-el('next').onclick = () => jump(1);
-el('zoom').oninput = event => {
-  const center = (scroll.scrollTop + scroll.clientHeight / 2) / stride;
-  stride = Number(event.target.value);
-  syncView();
-  scroll.scrollTop = center * stride - scroll.clientHeight / 2;
-  schedule();
-};
-scroll.addEventListener('scroll', schedule, { passive: true });
-new ResizeObserver(schedule).observe(scroll);
-toolbar.style.flexWrap = 'wrap';
-syncView();
+el('prev').onclick = () => jump(-1); el('next').onclick = () => jump(1);
+syncMode();
