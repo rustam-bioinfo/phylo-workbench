@@ -5,42 +5,169 @@
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>Phylo Workbench</title>
 <link rel='stylesheet' href='./src/viewer.css'>
-<link rel='stylesheet' href='./src/inspector.css'>
 </head>
 <body>
-<header><h1>Phylo Workbench</h1><span class='badge'>Local workspace</span><button class='primary' popovertarget='project'>Open project</button></header>
+<header class='topbar'>
+  <div class='topbar-group'>
+    <h1>Phylo Workbench</h1>
+    <button id='open-project' class='primary' type='button' popovertarget='project'>Open project</button>
+  </div>
+  <div class='topbar-group'>
+    <div class='seg' role='group' aria-label='Tree layout'>
+      <button type='button' id='mode-rect' data-mode='rect' class='active'>Rectangular</button>
+      <button type='button' id='mode-polar' data-mode='polar'>Circular</button>
+    </div>
+  </div>
+  <div class='topbar-group'>
+    <button id='btn-svg' type='button' disabled>Export SVG</button>
+    <button id='btn-save' type='button' disabled>Save workspace</button>
+    <button id='btn-load' type='button' disabled>Load workspace</button>
+    <input id='state-file' type='file' accept='.json,application/json' hidden>
+    <button id='dock-toggle' type='button' title='Toggle side panel ([)'>Hide panel</button>
+  </div>
+</header>
+
 <div id='project' popover aria-labelledby='project-title'>
-<div class='panel-head'><h2 id='project-title'>Open project</h2><button popovertarget='project' popovertargetaction='hide'>Close</button></div>
-<form id='import'>
-<label>Newick tree<input id='tree' type='file' accept='.nwk,.newick,.tree,.treefile,.txt' required></label>
-<label>Metadata TSV / CSV<input id='table' type='file' accept='.tsv,.csv,.txt' required></label>
-<label>Tip ID column<select id='id' required><option value='id'>id</option></select></label>
-<label>Variant column<select id='variant' required><option value='variant'>variant</option></select></label>
-<button class='primary'>Load project</button>
-</form>
+  <div class='popover-head'>
+    <h2 id='project-title'>Open project</h2>
+    <button type='button' popovertarget='project' popovertargetaction='hide'>Close</button>
+  </div>
+  <form id='import'>
+    <label>Newick tree<input id='tree' type='file' accept='.nwk,.newick,.tree,.treefile,.txt' required></label>
+    <label>Metadata TSV / CSV<input id='table' type='file' accept='.tsv,.csv,.txt' required></label>
+    <label>Tip ID column<select id='id' required><option value='id'>id</option></select></label>
+    <label>Variant column<select id='variant' required><option value='variant'>variant</option></select></label>
+    <button class='primary'>Load project</button>
+  </form>
 </div>
-<main>
-<div class='report-bar'>
-<p id='report' role='status'>Open or drop a Newick tree and metadata table (TSV/CSV) to begin.</p>
-<details id='audit' class='audit' hidden>
-<summary id='audit-summary'>Import audit</summary>
-<div id='audit-body' class='audit-body'></div>
-</details>
+
+<div id='audit-popover' popover aria-labelledby='audit-title'>
+  <div class='popover-head'>
+    <h2 id='audit-title'>Import audit</h2>
+    <button type='button' popovertarget='audit-popover' popovertargetaction='hide'>Close</button>
+  </div>
+  <p id='audit-summary' class='muted'></p>
+  <div id='audit-body' class='audit-body'></div>
 </div>
-<section class='workspace'>
-<div class='panel tree-panel'>
-<div class='panel-head'><h2>Phylogeny</h2><label class='zoom'>Row height <input id='zoom' type='range' min='2' max='36' value='20'></label></div>
-<div class='track-head'><span>Tree</span><span>Tip ID · Variant</span></div>
-<div class='viewport'><div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div><canvas id='canvas' aria-label='Rectangular tree and tip annotations' role='img'></canvas></div>
-</div>
-<aside class='panel variants'>
-<h2>Variants</h2>
-<div class='selection'><p id='match' role='status'>No variant selected.</p><div class='navigation'><button id='prev' disabled>Previous</button><button id='next' disabled>Next</button></div></div>
-<label>Search IDs<input id='search' type='search' placeholder='Find a variant'></label>
-<label class='catalog-label'>Variant catalog<select id='catalog' size='12'></select></label>
-</aside>
-</section>
+
+<main class='workbench' id='workbench'>
+  <section class='stage'>
+    <div class='track-head' id='track-head'>
+      <span>Tree</span>
+      <span>Tip ID · Variant</span>
+    </div>
+    <div class='viewport'>
+      <div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div>
+      <canvas id='canvas' aria-label='Tree and tip annotations' role='img'></canvas>
+      <div class='hud' aria-label='View controls'>
+        <button id='btn-fit' type='button' disabled title='Fit tree (F)'>Fit</button>
+        <label id='zoom-wrap' class='hud-slider'>Row <input id='zoom' type='range' min='0.001' max='80' step='any' value='20'></label>
+        <label id='width-wrap' class='hud-slider'>Width <input id='width-zoom' type='range' min='1' max='16' step='0.1' value='1'></label>
+      </div>
+      <details class='legend-card' id='legend-card' open>
+        <summary>Color legend</summary>
+        <div id='legend-list' class='legend-list'></div>
+      </details>
+    </div>
+  </section>
+
+  <aside class='dock' id='dock' aria-label='Workbench controls'>
+    <nav class='dock-tabs' role='tablist'>
+      <button type='button' role='tab' data-tab='tree' aria-selected='true' class='active'>Tree</button>
+      <button type='button' role='tab' data-tab='tracks' aria-selected='false'>Tracks</button>
+      <button type='button' role='tab' data-tab='explore' aria-selected='false'>Explore</button>
+      <button type='button' role='tab' data-tab='inspect' aria-selected='false'>Inspect</button>
+    </nav>
+
+    <div class='dock-body'>
+      <section class='tab-panel' data-panel='tree'>
+        <div class='control-group'>
+          <h3>Topology</h3>
+          <label class='field'>Branch order
+            <select id='ladder'>
+              <option value='none'>Input order</option>
+              <option value='desc'>Ladderize down</option>
+              <option value='asc'>Ladderize up</option>
+            </select>
+          </label>
+          <label class='check'><input id='midpoint' type='checkbox'> Midpoint root</label>
+        </div>
+
+        <div class='control-group' id='rect-controls'>
+          <h3>Branch support</h3>
+          <label class='check'><input id='support' type='checkbox'> Show support values</label>
+          <label class='field' id='support-min-wrap' hidden>Min support
+            <input id='support-min' type='number' value='70' step='any'>
+          </label>
+        </div>
+
+        <div class='control-group' id='polar-controls' hidden>
+          <h3>Circular geometry</h3>
+          <label class='field'>Rotation <input id='rotation' type='range' min='0' max='360' value='0'></label>
+          <label class='field'>Arc angle <input id='sweep' type='range' min='90' max='360' value='360'></label>
+          <label class='check'><input id='lengths' type='checkbox' checked> Use branch lengths</label>
+        </div>
+
+        <div class='control-group'>
+          <h3>Shortcuts</h3>
+          <p class='muted'>F to fit tree, Esc to clear selection, [ to toggle panel, 1 to 4 to switch tabs.</p>
+        </div>
+      </section>
+
+      <section class='tab-panel' data-panel='tracks' hidden>
+        <div class='control-group'>
+          <h3>Metadata tracks</h3>
+          <p class='muted'>Select columns to display as color strips or rings.</p>
+          <div id='track-list' class='track-list'></div>
+        </div>
+      </section>
+
+      <section class='tab-panel' data-panel='explore' hidden>
+        <div class='control-group'>
+          <h3>Variants</h3>
+          <div class='selection-box'>
+            <p id='match' role='status'>No variant selected.</p>
+            <div class='btn-row'>
+              <button id='prev' type='button' disabled>Previous</button>
+              <button id='next' type='button' disabled>Next</button>
+            </div>
+            <div class='btn-row'>
+              <button id='btn-pin' type='button' disabled>Pin variant</button>
+              <button id='btn-clear-pins' type='button' disabled>Clear pins</button>
+            </div>
+          </div>
+          <label class='field'>Filter variants
+            <input id='search' type='search' placeholder='Find a variant'>
+          </label>
+          <label class='field'>Variant catalog
+            <select id='catalog' size='10'></select>
+          </label>
+        </div>
+
+        <div class='control-group'>
+          <h3>Tip search</h3>
+          <label class='field'>Find tip ID
+            <input id='tip-search' type='search' placeholder='Find genome / tip ID'>
+          </label>
+          <p id='tip-status' class='muted' role='status'>Enter a tip ID to jump.</p>
+          <select id='tip-results' size='5'></select>
+        </div>
+      </section>
+
+      <section class='tab-panel' data-panel='inspect' hidden>
+        <div id='inspector' class='inspector-pane'>
+          <p class='muted'>Click any tip or internal branch on the canvas to inspect metadata and export clades.</p>
+        </div>
+      </section>
+    </div>
+  </aside>
 </main>
+
+<footer class='statusbar'>
+  <span id='report' role='status'>Open or drop a Newick tree and metadata table (TSV/CSV) to begin.</span>
+  <button id='audit-btn' type='button' popovertarget='audit-popover' hidden>Import audit</button>
+</footer>
+
 <script type='module' src='./src/viewer.mjs'></script>
 </body>
 </html>

@@ -11,102 +11,24 @@ import { serializeState, parseState } from './state.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
-const toolbar = el('zoom').closest('.panel-head');
-toolbar.style.flexWrap = 'wrap';
-function control(text, input) {
-  const label = document.createElement('label');
-  label.append(text, input); toolbar.append(label);
-  return label;
-}
-function range(text, min, max, value) {
-  const input = document.createElement('input');
-  Object.assign(input, { type: 'range', min, max, value });
-  return [input, control(text, input)];
-}
-const mode = document.createElement('select');
-mode.append(new Option('Rectangular', 'rect'), new Option('Circular / fan', 'polar'));
-control('Layout', mode);
-const ladderSelect = document.createElement('select');
-ladderSelect.append(new Option('Input order', 'none'), new Option('Ladderize down', 'desc'), new Option('Ladderize up', 'asc'));
-control('Order', ladderSelect);
-const midpointToggle = document.createElement('input');
-Object.assign(midpointToggle, { type: 'checkbox', checked: false });
-control('Midpoint root', midpointToggle);
-const supportToggle = document.createElement('input');
-Object.assign(supportToggle, { type: 'checkbox', checked: false });
-control('Support', supportToggle);
-const supportMin = document.createElement('input');
-Object.assign(supportMin, { type: 'number', value: '70', step: 'any', style: 'width: 64px' });
-const supportMinLabel = control('Min support', supportMin);
-const [rotation, rotationLabel] = range('Rotation', 0, 360, 0);
-const [sweep, sweepLabel] = range('Arc angle', 90, 360, 360);
-const [widthZoom, widthLabel] = range('Branch width', 1, 16, 1);
-widthZoom.step = '0.1';
-const lengths = document.createElement('input');
-Object.assign(lengths, { type: 'checkbox', checked: true });
-const lengthLabel = control('Use branch lengths', lengths);
-function toolButton(text) {
-  const button = document.createElement('button');
-  button.type = 'button'; button.textContent = text; button.disabled = true;
-  toolbar.append(button);
-  return button;
-}
-const fitButton = toolButton('Fit tree');
-const svgButton = toolButton('Export SVG');
-const saveButton = toolButton('Save workspace');
-const loadButton = toolButton('Load workspace');
-const stateInput = document.createElement('input');
-Object.assign(stateInput, { type: 'file', accept: '.json,application/json', hidden: true });
-toolbar.append(stateInput);
-const zoom = el('zoom');
-zoom.min = '0.001'; zoom.max = '80'; zoom.step = 'any';
+const workbench = el('workbench'), dockToggle = el('dock-toggle');
+const modeRectBtn = el('mode-rect'), modePolarBtn = el('mode-polar');
+const ladderSelect = el('ladder'), midpointToggle = el('midpoint');
+const supportToggle = el('support'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
+const rectControls = el('rect-controls'), polarControls = el('polar-controls');
+const rotation = el('rotation'), sweep = el('sweep'), lengths = el('lengths');
+const zoom = el('zoom'), zoomWrap = el('zoom-wrap'), widthZoom = el('width-zoom'), widthWrap = el('width-wrap');
+const fitButton = el('btn-fit'), svgButton = el('btn-svg'), saveButton = el('btn-save'), loadButton = el('btn-load');
+const stateInput = el('state-file');
+const pinButton = el('btn-pin'), clearPinsButton = el('btn-clear-pins');
+const trackList = el('track-list'), legendList = el('legend-list');
+const tipSearch = el('tip-search'), tipStatus = el('tip-status'), tipResults = el('tip-results');
+const inspector = el('inspector'), trackHead = el('track-head'), auditBtn = el('audit-btn');
+const tabButtons = [...document.querySelectorAll('.dock-tabs [role="tab"]')];
+const tabPanels = [...document.querySelectorAll('.tab-panel')];
 
-const selectionBox = document.querySelector('.selection');
-const pinBar = document.createElement('div');
-pinBar.className = 'pin-bar';
-const pinButton = document.createElement('button');
-pinButton.type = 'button'; pinButton.textContent = 'Pin variant'; pinButton.disabled = true;
-const clearPinsButton = document.createElement('button');
-clearPinsButton.type = 'button'; clearPinsButton.textContent = 'Clear pins'; clearPinsButton.disabled = true;
-pinBar.append(pinButton, clearPinsButton);
-selectionBox.append(pinBar);
-
-const sidebar = document.querySelector('.variants');
-const trackBox = document.createElement('div');
-trackBox.className = 'track-box';
-const trackTitle = document.createElement('strong');
-trackTitle.textContent = 'Metadata tracks';
-const trackList = document.createElement('div');
-trackList.className = 'track-list';
-trackBox.append(trackTitle, trackList);
-
-const legendBox = document.createElement('div');
-legendBox.className = 'legend-box';
-const legendTitle = document.createElement('strong');
-legendTitle.textContent = 'Color legend';
-const legendList = document.createElement('div');
-legendList.className = 'legend-list';
-legendBox.append(legendTitle, legendList);
-
-const tipSearchLabel = document.createElement('label');
-const tipSearch = document.createElement('input');
-Object.assign(tipSearch, { id: 'tip-search', type: 'search', placeholder: 'Find genome / tip ID' });
-tipSearchLabel.append('Find tip ID', tipSearch);
-const tipStatus = document.createElement('p');
-tipStatus.id = 'tip-status';
-tipStatus.setAttribute('role', 'status');
-tipStatus.textContent = 'Enter a tip ID to jump.';
-const tipResults = document.createElement('select');
-tipResults.id = 'tip-results';
-tipResults.size = 5;
-sidebar.append(trackBox, legendBox, tipSearchLabel, tipStatus, tipResults);
-
-const inspector = document.createElement('div');
-inspector.className = 'inspector';
-inspector.hidden = true;
-scroll.parentElement.append(inspector);
-
-const polar = () => mode.value === 'polar';
+let layoutMode = 'rect';
+const polar = () => layoutMode === 'polar';
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
 let project, geometry, circularPath = null, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
@@ -114,6 +36,37 @@ let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
+
+function setTab(name) {
+  for (const btn of tabButtons) {
+    const active = btn.dataset.tab === name;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  for (const panel of tabPanels) {
+    panel.hidden = panel.dataset.panel !== name;
+  }
+}
+for (const btn of tabButtons) btn.onclick = () => setTab(btn.dataset.tab);
+
+function toggleDock(forceOpen) {
+  const collapsed = forceOpen === true ? false : !workbench.classList.contains('dock-collapsed');
+  workbench.classList.toggle('dock-collapsed', collapsed);
+  dockToggle.textContent = collapsed ? 'Show panel' : 'Hide panel';
+  schedule();
+}
+dockToggle.onclick = () => toggleDock();
+
+function setMode(next) {
+  layoutMode = next === 'polar' ? 'polar' : 'rect';
+  modeRectBtn.classList.toggle('active', !polar());
+  modePolarBtn.classList.toggle('active', polar());
+  drag = undefined;
+  syncMode();
+  if (rect.fit && !polar()) fitRect();
+}
+modeRectBtn.onclick = () => setMode('rect');
+modePolarBtn.onclick = () => setMode('polar');
 
 async function populateColumns(file) {
   if (!file) return;
@@ -135,17 +88,18 @@ async function populateColumns(file) {
 }
 
 function renderAudit(annotations) {
-  const audit = el('audit'), summary = el('audit-summary'), body = el('audit-body');
+  const summary = el('audit-summary'), body = el('audit-body');
   const groups = [
     ['Unmatched tips', annotations.unmatched],
     ['Empty variants', annotations.missing],
     ['Unused metadata IDs', annotations.unused]
   ];
   const totalIssues = groups.reduce((sum, [, items]) => sum + items.length, 0);
-  audit.hidden = false;
+  auditBtn.hidden = false;
+  auditBtn.textContent = totalIssues ? `Audit (${totalIssues})` : 'Audit (OK)';
   summary.textContent = totalIssues
-    ? `Import audit (${totalIssues} items to review)`
-    : 'Import audit (all tips matched with non-empty variants)';
+    ? `${totalIssues} items to review across tips and metadata.`
+    : 'All tips matched with non-empty variants.';
   body.replaceChildren(...groups.map(([title, items]) => {
     const box = document.createElement('div');
     box.className = 'audit-group';
@@ -284,6 +238,7 @@ function renderLegend() {
   }));
   if (!items.length) {
     const empty = document.createElement('span');
+    empty.className = 'muted';
     empty.textContent = 'No active tracks or pins.';
     legendList.replaceChildren(empty);
   }
@@ -321,7 +276,11 @@ document.body.addEventListener('drop', async event => {
 });
 
 function clearSelection() {
-  selection = null; focusedTip = ''; inspector.hidden = true; inspector.replaceChildren();
+  selection = null; focusedTip = '';
+  const hint = document.createElement('p');
+  hint.className = 'muted';
+  hint.textContent = 'Click any tip or internal branch on the canvas to inspect metadata and export clades.';
+  inspector.replaceChildren(hint);
   schedule();
 }
 
@@ -373,12 +332,13 @@ function syncRows(top = rect.top) {
   if (!polar()) { scroll.scrollTop = top; rect.top = scroll.scrollTop; }
 }
 function syncMode() {
-  rotationLabel.hidden = sweepLabel.hidden = lengthLabel.hidden = !polar();
-  widthLabel.hidden = polar();
-  supportMinLabel.hidden = polar() || !supportToggle.checked;
-  zoom.closest('label').style.display = polar() ? 'none' : '';
-  document.querySelector('.track-head').hidden = polar();
-  document.querySelector('.track-head').style.display = polar() ? 'none' : '';
+  polarControls.hidden = !polar();
+  rectControls.hidden = polar();
+  supportMinWrap.hidden = polar() || !supportToggle.checked;
+  zoomWrap.hidden = polar();
+  widthWrap.hidden = polar();
+  trackHead.hidden = polar();
+  trackHead.style.display = polar() ? 'none' : '';
   scroll.style.overflowY = polar() ? 'hidden' : '';
   syncRows(); schedule();
 }
@@ -388,11 +348,13 @@ function fitRect() {
   rect.x = rect.top = 0; rect.width = 1; rect.fit = true;
   zoom.value = rect.stride; widthZoom.value = 1; syncRows(0);
 }
-fitButton.onclick = () => {
+function fitView() {
+  if (!project) return;
   if (polar()) Object.assign(circle, { x: 0, y: 0, scale: 1 });
   else fitRect();
   schedule();
-};
+}
+fitButton.onclick = fitView;
 
 function rectFrame(w) {
   const { maxX } = project.layout;
@@ -672,7 +634,7 @@ function renderInspector(hit) {
   head.className = 'inspector-head';
   const title = document.createElement('span');
   title.textContent = isTip ? ids[0] : `Clade: ${ids.length} tips`;
-  head.append(title, actionButton('Close', clearSelection));
+  head.append(title, actionButton('Clear', clearSelection));
   const list = document.createElement('dl');
   const add = (key, value) => {
     const dt = document.createElement('dt'), dd = document.createElement('dd');
@@ -712,12 +674,13 @@ function renderInspector(hit) {
     );
   }
   inspector.replaceChildren(head, list, actions);
-  inspector.hidden = false;
 }
 function inspect(hit) {
   selection = hit.point;
   focusedTip = hit.kind === 'tip' ? hit.point.node.name : '';
   renderInspector(hit);
+  toggleDock(true);
+  setTab('inspect');
   schedule();
 }
 scroll.addEventListener('click', event => {
@@ -735,7 +698,16 @@ scroll.addEventListener('click', event => {
   }
   if (hit) inspect(hit); else clearSelection();
 });
-document.addEventListener('keydown', event => { if (event.key === 'Escape' && selection) clearSelection(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && selection) { clearSelection(); return; }
+  if (event.target.matches('input, select, textarea') || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === 'f' || event.key === 'F') fitView();
+  else if (event.key === '[' || event.key === ']') toggleDock();
+  else if (event.key === '1') setTab('tree');
+  else if (event.key === '2') setTab('tracks');
+  else if (event.key === '3') setTab('explore');
+  else if (event.key === '4') setTab('inspect');
+});
 
 function legendGroups() {
   const groups = [];
@@ -773,7 +745,7 @@ function exportSvg() {
   const svg = buildSvg({
     layout: project.layout,
     geometry: polar() ? ensureGeometry() : undefined,
-    mode: mode.value,
+    mode: layoutMode,
     tracks: svgTracks(),
     legend: legendGroups(),
     support: { show: supportToggle.checked, min: Number(supportMin.value) }
@@ -789,7 +761,7 @@ function saveWorkspace() {
     pinned: pinnedVariants,
     selectedVariant: selected,
     view: {
-      layout: mode.value,
+      layout: layoutMode,
       order: ladderSelect.value,
       midpoint: midpointToggle.checked,
       support: supportToggle.checked,
@@ -811,7 +783,10 @@ function applyWorkspace(text) {
   const known = new Set(project.metadata.columns);
   activeTracks = s.tracks.filter(col => known.has(col));
   pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
-  mode.value = v.layout; ladderSelect.value = v.order; midpointToggle.checked = v.midpoint;
+  layoutMode = v.layout === 'polar' ? 'polar' : 'rect';
+  modeRectBtn.classList.toggle('active', !polar());
+  modePolarBtn.classList.toggle('active', polar());
+  ladderSelect.value = v.order; midpointToggle.checked = v.midpoint;
   supportToggle.checked = v.support; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
@@ -888,7 +863,7 @@ el('import').addEventListener('submit', async event => {
     const id = el('id').value.trim(), variant = el('variant').value.trim();
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
     project = importProject(tree, table, id, variant); geometry = undefined; circularPath = null; focusedTip = '';
-    selection = null; inspector.hidden = true; inspector.replaceChildren();
+    clearSelection();
     ladderSelect.value = 'none'; midpointToggle.checked = false;
     activeTracks = [variant]; pinnedVariants = [];
     buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
@@ -897,7 +872,7 @@ el('import').addEventListener('submit', async event => {
     variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
     Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
     Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
-    el('report').textContent = `${layout.tips.length} tips · ${layout.mode} input layout · ${annotations.unmatched.length} unmatched tips · ${annotations.missing.length} empty variants · ${annotations.unused.length} unused metadata IDs · ${annotations.variants.size} distinct variants`;
+    el('report').textContent = `${layout.tips.length} tips · ${layout.mode} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`;
     renderAudit(annotations);
     el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
     fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
@@ -906,7 +881,6 @@ el('import').addEventListener('submit', async event => {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
   } finally { button.disabled = false; }
 });
-mode.onchange = () => { drag = undefined; syncMode(); if (rect.fit && !polar()) fitRect(); };
 ladderSelect.onchange = rebuildLayout;
 midpointToggle.onchange = rebuildLayout;
 supportToggle.onchange = () => { syncMode(); };
