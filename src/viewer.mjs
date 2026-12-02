@@ -1,6 +1,8 @@
 import { importProject, previewTableHeaders } from './import.mjs';
+import { layoutTree } from './layout.mjs';
 import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
+import { ladderize, midpointRoot, parseSupport, niceScaleBar } from './tree-ops.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -19,6 +21,18 @@ function range(text, min, max, value) {
 const mode = document.createElement('select');
 mode.append(new Option('Rectangular', 'rect'), new Option('Circular / fan', 'polar'));
 control('Layout', mode);
+const ladderSelect = document.createElement('select');
+ladderSelect.append(new Option('Input order', 'none'), new Option('Ladderize down', 'desc'), new Option('Ladderize up', 'asc'));
+control('Order', ladderSelect);
+const midpointToggle = document.createElement('input');
+Object.assign(midpointToggle, { type: 'checkbox', checked: false });
+control('Midpoint root', midpointToggle);
+const supportToggle = document.createElement('input');
+Object.assign(supportToggle, { type: 'checkbox', checked: false });
+control('Support', supportToggle);
+const supportMin = document.createElement('input');
+Object.assign(supportMin, { type: 'number', value: '70', step: 'any', style: 'width: 64px' });
+const supportMinLabel = control('Min support', supportMin);
 const [rotation, rotationLabel] = range('Rotation', 0, 360, 0);
 const [sweep, sweepLabel] = range('Arc angle', 90, 360, 360);
 const [widthZoom, widthLabel] = range('Branch width', 1, 16, 1);
@@ -157,6 +171,19 @@ document.body.addEventListener('drop', async event => {
   if (assigned) el('project').showPopover();
 });
 
+function rebuildLayout() {
+  if (!project) return;
+  let tree = project.root;
+  if (midpointToggle.checked) tree = midpointRoot(tree);
+  if (ladderSelect.value !== 'none') tree = ladderize(tree, ladderSelect.value);
+  project.layout = layoutTree(tree);
+  tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
+  geometry = undefined;
+  syncRows(rect.top);
+  updateTipSearch();
+  schedule();
+}
+
 function ensureGeometry() {
   geometry ??= circularGeometry(project.layout, {
     rotation: Number(rotation.value),
@@ -175,6 +202,7 @@ function syncRows(top = rect.top) {
 function syncMode() {
   rotationLabel.hidden = sweepLabel.hidden = lengthLabel.hidden = !polar();
   widthLabel.hidden = polar();
+  supportMinLabel.hidden = polar() || !supportToggle.checked;
   zoom.closest('label').style.display = polar() ? 'none' : '';
   document.querySelector('.track-head').hidden = polar();
   document.querySelector('.track-head').style.display = polar() ? 'none' : '';
@@ -210,6 +238,25 @@ function focusTip(id) {
     circle.y = -ring * Math.sin(angle);
   }
   schedule();
+}
+
+function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
+  const unit = niceScaleBar(maxX);
+  const px = unit * pixelsPerUnit;
+  if (!unit || !Number.isFinite(px) || px < 8) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.fillRect(x0 - 6, y0 - 20, Math.max(px + 12, 56), 26);
+  ctx.strokeStyle = '#17283b';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 - 4); ctx.lineTo(x0, y0);
+  ctx.lineTo(x0 + px, y0); ctx.lineTo(x0 + px, y0 - 4);
+  ctx.stroke();
+  ctx.font = '11px system-ui';
+  ctx.fillStyle = '#17283b';
+  ctx.fillText(String(unit), x0, y0 - 7);
+  ctx.restore();
 }
 
 function draw() {
@@ -252,13 +299,20 @@ function drawCircular(w, h) {
   }
   ctx.font = '12px system-ui'; ctx.fillStyle = '#45596f';
   ctx.fillText(geom.mode === 'phylogram' ? 'Input branch lengths' : 'Unit edges', 12, 16);
+  if (geom.mode === 'phylogram' && geom.outerRadius > 0) {
+    drawScaleBar(14, h - 14, branchRadius / geom.outerRadius, geom.outerRadius);
+  }
 }
 function drawRectangular(w, h) {
-  const { nodes, tips, maxX } = project.layout;
+  const { nodes, tips, maxX, mode: layoutMode } = project.layout;
   const gutter = Math.floor(w * .62), offset = scroll.scrollTop, stride = rect.stride;
-  const x = p => 12 + rect.x + (maxX ? p.x / maxX : 0) * Math.max(1, gutter - 28) * rect.width;
+  const spanX = Math.max(1, gutter - 28) * rect.width;
+  const x = p => 12 + rect.x + (maxX ? p.x / maxX : 0) * spanX;
   const y = p => (p.y + .5) * stride - offset;
   const yVal = row => (row + .5) * stride - offset;
+  const showSupport = supportToggle.checked && stride >= 10;
+  const minSup = Number(supportMin.value);
+  const supportLabels = [];
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, gutter, h); ctx.clip();
   ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = 1;
   if (nodes.length) {
@@ -271,11 +325,25 @@ function drawRectangular(w, h) {
       if (p.children.length) {
         const a = y(p.children[0]), b = y(p.children.at(-1));
         if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
+        if (showSupport && py >= 0 && py <= h) {
+          const val = parseSupport(p.node.name);
+          if (val !== null && (!Number.isFinite(minSup) || val >= minSup)) {
+            supportLabels.push([p.node.name, px + 3, py - 3]);
+          }
+        }
         for (let i = p.children.length; i > 0; i -= 1) stack.push(p.children[i - 1]);
       }
     }
   }
-  ctx.stroke(); ctx.restore();
+  ctx.stroke();
+  if (supportLabels.length) {
+    ctx.font = '10px system-ui'; ctx.fillStyle = '#45596f';
+    for (const [text, sx, sy] of supportLabels) ctx.fillText(text, sx, sy);
+  }
+  if (layoutMode === 'phylogram' && maxX > 0) {
+    drawScaleBar(14, h - 14, spanX / maxX, maxX);
+  }
+  ctx.restore();
   ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   const first = Math.max(0, Math.floor(offset / stride));
@@ -373,6 +441,7 @@ el('import').addEventListener('submit', async event => {
     const id = el('id').value.trim(), variant = el('variant').value.trim();
     const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
     project = importProject(tree, table, id, variant); geometry = undefined; focusedTip = '';
+    ladderSelect.value = 'none'; midpointToggle.checked = false;
     const { layout, annotations } = project;
     tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
     variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
@@ -387,6 +456,10 @@ el('import').addEventListener('submit', async event => {
   } finally { button.disabled = false; }
 });
 mode.onchange = () => { drag = undefined; syncMode(); if (rect.fit && !polar()) fitRect(); };
+ladderSelect.onchange = rebuildLayout;
+midpointToggle.onchange = rebuildLayout;
+supportToggle.onchange = () => { syncMode(); };
+supportMin.oninput = () => { schedule(); };
 for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; schedule(); };
 widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);

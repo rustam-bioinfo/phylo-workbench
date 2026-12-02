@@ -107,6 +107,7 @@ export function importProject(newick, tableText, idColumn, variantColumn) {
     if (fields.length !== headers.length) throw new Error(`Incorrect table field count on line ${i + 2}`);
     return [{ id: fields[id], variant: fields[variant] }];
   });
-  const layout = layoutTree(parseNewick(newick));
-  return { layout, annotations: joinAnnotations(layout.tips.map(point => point.node.name), records) };
+  const root = parseNewick(newick);
+  const layout = layoutTree(root);
+  return { root, layout, annotations: joinAnnotations(layout.tips.map(point => point.node.name), records) };
 }
