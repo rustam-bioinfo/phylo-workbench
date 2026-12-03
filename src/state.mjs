@@ -27,6 +27,7 @@ export function parseState(text) {
       order: ['none', 'desc', 'asc'].includes(view.order) ? view.order : 'none',
       rooting,
       rootSplit,
+      collapsed: strs(view.collapsed),
       support: view.support === true,
       minSupport: num(view.minSupport, -Infinity, Infinity, 70),
       rotation: num(view.rotation, 0, 360, 0),

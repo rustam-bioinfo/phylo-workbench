@@ -57,5 +57,5 @@ export function collapseLayout(layout, keys) {
     p.minY = first.minY; p.maxY = last.maxY;
     p.y = (first.y + last.y) / 2;
   }
-  return { nodes, rows, visibleByTip, unresolved, maxX: layout.maxX, mode: layout.mode };
+  return { nodes, rows, tips: rows, visibleByTip, unresolved, maxX: layout.maxX, mode: layout.mode };
 }
