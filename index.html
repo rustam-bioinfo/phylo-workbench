@@ -115,6 +115,7 @@
           <label class='check'><input id='rect-lengths' type='checkbox' checked> Use branch lengths</label>
           <label class='check'><input id='align-tips' type='checkbox'> Align tips</label>
           <label class='check'><input id='support' type='checkbox'> Show support values</label>
+          <label class='check'><input id='support-dots' type='checkbox'> Support markers (dots)</label>
           <label class='field' id='support-min-wrap' hidden>Min support
             <input id='support-min' type='number' value='70' step='any'>
           </label>
@@ -132,6 +133,11 @@
           <label class='field'>Rotation <input id='unrooted-rotation' type='range' min='0' max='360' value='0'></label>
           <label class='check'><input id='unrooted-lengths' type='checkbox' checked> Use branch lengths</label>
           <p class='muted'>Tips are colored by pinned variants or the first active metadata track.</p>
+        </div>
+
+        <div class='control-group'>
+          <h3>Branch styling</h3>
+          <label class='check'><input id='color-branches' type='checkbox'> Color branches by primary track</label>
         </div>
 
         <div class='control-group'>

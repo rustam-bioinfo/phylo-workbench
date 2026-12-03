@@ -1,6 +1,8 @@
 import { parseSupport, niceScaleBar } from './tree-ops.mjs';
+import { supportMarkerStyle } from './branch-style.mjs';
 
 const FONT = 'font-family="Arial, Helvetica, sans-serif"';
+const DEFAULT_BRANCH = '#3c4b5e';
 const num = n => String(Math.round(n * 100) / 100);
 const esc = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const shorten = (text, limit = 26) => (text.length > limit ? `${text.slice(0, limit - 3)}...` : text);
@@ -14,6 +16,12 @@ function runs(tips, colorOf) {
     else out.push({ color, start: i, count: 1 });
   });
   return out;
+}
+
+function pushPathByColor(map, color, segment) {
+  let list = map.get(color);
+  if (!list) { list = []; map.set(color, list); }
+  list.push(segment);
 }
 
 function legendSvg(groups, x0, y0) {
@@ -68,7 +76,7 @@ function sectorPath(cx, cy, r, a0, a1) {
 }
 
 function rectSvg(o) {
-  const { layout, tracks, legend, highlights = [] } = o;
+  const { layout, tracks, legend, highlights = [], branchColors } = o;
   const { nodes, tips, maxX, mode } = layout;
   const n = tips.length;
   const rowH = o.rowHeight ?? (n <= 150 ? 16 : n <= 600 ? 10 : 5);
@@ -98,12 +106,15 @@ function rectSvg(o) {
       parts.push(`<text x="${num(margin + treeW - 6)}" y="${num(top + 11)}" text-anchor="end" font-size="10" font-weight="bold" fill="#17283b">${esc(shorten(h.label, 28))}</text>`);
     }
   }
-  const d = [];
+  const byColor = new Map();
   for (const p of nodes) {
-    if (p.parent) d.push(`M${num(x(p.parent))} ${num(y(p))}H${num(x(p))}`);
-    if (p.children.length) d.push(`M${num(x(p))} ${num(y(p.children[0]))}V${num(y(p.children.at(-1)))}`);
+    const c = branchColors?.get(p) ?? DEFAULT_BRANCH;
+    if (p.parent) pushPathByColor(byColor, c, `M${num(x(p.parent))} ${num(y(p))}H${num(x(p))}`);
+    if (p.children.length) pushPathByColor(byColor, c, `M${num(x(p))} ${num(y(p.children[0]))}V${num(y(p.children.at(-1)))}`);
   }
-  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="1" stroke-linecap="square"/>`);
+  for (const [color, segs] of byColor) {
+    parts.push(`<path d="${segs.join('')}" fill="none" stroke="${esc(color)}" stroke-width="1" stroke-linecap="square"/>`);
+  }
   if (o.alignTips) {
     const right = margin + treeW;
     const leaders = [];
@@ -115,12 +126,20 @@ function rectSvg(o) {
       parts.push(`<path d="${leaders.join('')}" fill="none" stroke="#c5d2df" stroke-width="0.8" stroke-dasharray="2,3"/>`);
     }
   }
-  if (o.support?.show && rowH >= 8) {
+  if ((o.support?.show || o.support?.dots) && rowH >= 6) {
     for (const p of nodes) {
       if (!p.parent || !p.children.length) continue;
       const value = parseSupport(p.node.name);
       if (value === null || (Number.isFinite(o.support.min) && value < o.support.min)) continue;
-      parts.push(`<text x="${num(x(p) + 2)}" y="${num(y(p) - 2)}" font-size="7" fill="#45596f">${esc(p.node.name)}</text>`);
+      if (o.support.dots) {
+        const st = supportMarkerStyle(value, o.support.min);
+        if (st) {
+          parts.push(`<circle class="support-dot" cx="${num(x(p))}" cy="${num(y(p))}" r="${num(st.radius)}" fill="${st.kind === 'filled' ? esc(st.color) : '#ffffff'}" stroke="${esc(st.color)}" stroke-width="1"/>`);
+        }
+      }
+      if (o.support.show && rowH >= 8) {
+        parts.push(`<text x="${num(x(p) + 4)}" y="${num(y(p) - 2)}" font-size="7" fill="#45596f">${esc(p.node.name)}</text>`);
+      }
     }
   }
   tracks.forEach((track, t) => {
@@ -141,7 +160,7 @@ function rectSvg(o) {
 }
 
 function polarSvg(o) {
-  const { geometry: g, tracks, legend, highlights = [] } = o;
+  const { geometry: g, tracks, legend, highlights = [], branchColors } = o;
   const n = g.tips.length;
   const labels = o.showLabels !== false && n <= 250;
   const R = 360, margin = 20, trackW = 6, trackGap = 2;
@@ -168,14 +187,20 @@ function polarSvg(o) {
       parts.push(`<path d="${arcPath(cx, cy, outer + 3, a0, a1)}" fill="none" stroke="${esc(h.color)}" stroke-width="3"/>`);
     }
   }
-  const d = [];
+  const byColor = new Map();
   for (const p of g.points) {
-    if (p.parent) d.push(`M${xy(radius(p.parent.radius), p.angle)}L${xy(radius(p.radius), p.angle)}`);
+    if (!p.parent) continue;
+    const c = branchColors?.get(p.point) ?? DEFAULT_BRANCH;
+    pushPathByColor(byColor, c, `M${xy(radius(p.parent.radius), p.angle)}L${xy(radius(p.radius), p.angle)}`);
   }
   for (const arc of g.arcs) {
-    if (arc.end - arc.start > 1e-9) d.push(arcPath(cx, cy, radius(arc.radius), arc.start, arc.end));
+    if (arc.end - arc.start <= 1e-9) continue;
+    const c = branchColors?.get(arc.point) ?? DEFAULT_BRANCH;
+    pushPathByColor(byColor, c, arcPath(cx, cy, radius(arc.radius), arc.start, arc.end));
   }
-  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="0.8"/>`);
+  for (const [color, segs] of byColor) {
+    parts.push(`<path d="${segs.join('')}" fill="none" stroke="${esc(color)}" stroke-width="0.8"/>`);
+  }
   tracks.forEach((track, t) => {
     const r = trackStart + t * (trackW + trackGap) + trackW / 2;
     for (const run of runs(o.layout.tips, track.colorOf)) {
@@ -197,7 +222,7 @@ function polarSvg(o) {
 }
 
 function unrootedSvg(o) {
-  const { geometry: g, tracks, legend, highlights = [] } = o;
+  const { geometry: g, tracks, legend, highlights = [], branchColors } = o;
   const n = g.tips.length;
   const labels = o.showLabels !== false && n <= 200;
   const R = 360, margin = 24;
@@ -218,11 +243,15 @@ function unrootedSvg(o) {
       parts.push(`<circle class="clade-highlight" cx="${num(cx + t.x * scale)}" cy="${num(cy + t.y * scale)}" r="6" fill="${esc(h.color)}" fill-opacity="0.35"/>`);
     }
   }
-  const d = [];
+  const byColor = new Map();
   for (const p of g.points) {
-    if (p.parent) d.push(`M${num(cx + p.parent.x * scale)} ${num(cy + p.parent.y * scale)}L${num(cx + p.x * scale)} ${num(cy + p.y * scale)}`);
+    if (!p.parent) continue;
+    const c = branchColors?.get(p.point) ?? DEFAULT_BRANCH;
+    pushPathByColor(byColor, c, `M${num(cx + p.parent.x * scale)} ${num(cy + p.parent.y * scale)}L${num(cx + p.x * scale)} ${num(cy + p.y * scale)}`);
   }
-  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="0.9"/>`);
+  for (const [color, segs] of byColor) {
+    parts.push(`<path d="${segs.join('')}" fill="none" stroke="${esc(color)}" stroke-width="0.9"/>`);
+  }
   const primaryTrack = tracks[0];
   for (const t of g.tips) {
     const tx = cx + t.x * scale, ty = cy + t.y * scale;
