@@ -1,6 +1,7 @@
 const NEGATIVE_EPSILON = -1e-6;
 
-export function layoutTree(root) {
+export function layoutTree(root, options = {}) {
+  const useLengths = options.branchLengths !== false;
   const nodes = [], tips = [];
   let complete = true, positive = false;
   const stack = [{ node: root, parent: null }];
@@ -19,7 +20,7 @@ export function layoutTree(root) {
     if (!children.length) { point.y = point.minY = point.maxY = tips.length; tips.push(point); }
     for (let i = children.length; i > 0; i -= 1) stack.push({ node: children[i - 1], parent: point });
   }
-  const mode = complete && positive ? 'phylogram' : 'cladogram';
+  const mode = useLengths && complete && positive ? 'phylogram' : 'cladogram';
   let maxX = 0;
   for (const point of nodes) {
     if (point.parent) {

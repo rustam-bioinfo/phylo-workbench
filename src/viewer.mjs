@@ -16,6 +16,7 @@ const workbench = el('workbench'), dockToggle = el('dock-toggle');
 const modeRectBtn = el('mode-rect'), modePolarBtn = el('mode-polar');
 const ladderSelect = el('ladder'), rootingSelect = el('rooting'), expandAllBtn = el('btn-expand-all');
 const customRootOption = rootingSelect.querySelector('option[value="custom"]');
+const rectLengths = el('rect-lengths'), alignTips = el('align-tips');
 const supportToggle = el('support'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
 const rectControls = el('rect-controls'), polarControls = el('polar-controls');
 const rotation = el('rotation'), sweep = el('sweep'), lengths = el('lengths');
@@ -328,10 +329,11 @@ function rebuildLayout() {
   if (!project) return;
   let tree = rootedTree();
   if (ladderSelect.value !== 'none') tree = ladderize(tree, ladderSelect.value);
-  project.layout = layoutTree(tree);
+  project.layout = layoutTree(tree, { branchLengths: rectLengths.checked });
   tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
   rebuildViewLayout();
   updateTipSearch();
+  updateStatusReport();
 }
 
 function rerootHere(point) {
@@ -574,6 +576,8 @@ function drawRectangular(w, h) {
   const showSupport = supportToggle.checked && stride >= 10;
   const minSup = Number(supportMin.value);
   const supportLabels = [];
+  const first = Math.max(0, Math.floor(offset / stride));
+  const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
   if (selection) {
     const top = yOf(selection.minY) - stride / 2, bottom = yOf(selection.maxY) + stride / 2;
     ctx.fillStyle = 'rgba(34, 123, 153, 0.12)';
@@ -608,6 +612,19 @@ function drawRectangular(w, h) {
     }
   }
   ctx.stroke();
+  if (alignTips.checked && stride >= 2) {
+    ctx.save();
+    ctx.strokeStyle = '#c5d2df';
+    ctx.lineWidth = 0.8;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    for (let i = first; i < last; i += 1) {
+      const p = tips[i], px = x(p) + (p.collapsedKey ? 12 : 0), py = y(p);
+      if (px < gutter - 4) { ctx.moveTo(px, py); ctx.lineTo(gutter - 2, py); }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
   if (collapsedWedges.length) {
     const halfH = Math.min(7, Math.max(3, stride * 0.38));
     ctx.fillStyle = '#47688a';
@@ -634,8 +651,6 @@ function drawRectangular(w, h) {
   const trackStripW = 10, trackGap = 2;
   const stripsTotal = trackCache.length * (trackStripW + trackGap);
   const textX = gutter + 22 + stripsTotal;
-  const first = Math.max(0, Math.floor(offset / stride));
-  const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
   if (trackCache.length) {
     const cellPad = stride >= 3 ? 1 : 0;
     for (let t = 0; t < trackCache.length; t += 1) {
@@ -878,6 +893,7 @@ function exportSvg() {
     layout: activeLayout(),
     geometry: polar() ? ensureGeometry() : undefined,
     mode: layoutMode,
+    alignTips: alignTips.checked,
     tracks: svgTracks(),
     legend: legendGroups(),
     support: { show: supportToggle.checked, min: Number(supportMin.value) }
@@ -898,6 +914,8 @@ function saveWorkspace() {
       rooting: rootingSelect.value,
       rootSplit,
       collapsed: [...collapsedKeys],
+      rectLengths: rectLengths.checked,
+      alignTips: alignTips.checked,
       support: supportToggle.checked,
       minSupport: Number(supportMin.value),
       rotation: Number(rotation.value),
@@ -931,6 +949,7 @@ function applyWorkspace(text) {
   modeRectBtn.classList.toggle('active', !polar());
   modePolarBtn.classList.toggle('active', polar());
   ladderSelect.value = v.order;
+  rectLengths.checked = v.rectLengths; alignTips.checked = v.alignTips;
   supportToggle.checked = v.support; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
@@ -1024,6 +1043,7 @@ el('import').addEventListener('submit', async event => {
       collapsedKeys = new Set();
       clearSelection();
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
+      rectLengths.checked = true; alignTips.checked = false;
       activeTracks = project.hasMetadata ? [variant] : [];
       pinnedVariants = [];
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
@@ -1054,6 +1074,8 @@ el('import').addEventListener('submit', async event => {
 });
 ladderSelect.onchange = rebuildLayout;
 rootingSelect.onchange = rebuildLayout;
+rectLengths.onchange = rebuildLayout;
+alignTips.onchange = () => { schedule(); };
 supportToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
 for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };

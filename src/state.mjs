@@ -28,6 +28,8 @@ export function parseState(text) {
       rooting,
       rootSplit,
       collapsed: strs(view.collapsed),
+      rectLengths: view.rectLengths !== false,
+      alignTips: view.alignTips === true,
       support: view.support === true,
       minSupport: num(view.minSupport, -Infinity, Infinity, 70),
       rotation: num(view.rotation, 0, 360, 0),

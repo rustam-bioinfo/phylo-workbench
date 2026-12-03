@@ -76,6 +76,17 @@ function rectSvg(o) {
     if (p.children.length) d.push(`M${num(x(p))} ${num(y(p.children[0]))}V${num(y(p.children.at(-1)))}`);
   }
   parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="1" stroke-linecap="square"/>`);
+  if (o.alignTips) {
+    const right = margin + treeW;
+    const leaders = [];
+    for (const p of tips) {
+      const px = x(p);
+      if (px < right - 2) leaders.push(`M${num(px)} ${num(y(p))}H${num(right)}`);
+    }
+    if (leaders.length) {
+      parts.push(`<path d="${leaders.join('')}" fill="none" stroke="#c5d2df" stroke-width="0.8" stroke-dasharray="2,3"/>`);
+    }
+  }
   if (o.support?.show && rowH >= 8) {
     for (const p of nodes) {
       if (!p.parent || !p.children.length) continue;
