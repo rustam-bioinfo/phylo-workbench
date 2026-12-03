@@ -33,10 +33,10 @@
     <button type='button' popovertarget='project' popovertargetaction='hide'>Close</button>
   </div>
   <form id='import'>
-    <label>Newick tree<input id='tree' type='file' accept='.nwk,.newick,.tree,.treefile,.txt' required></label>
-    <label>Metadata TSV / CSV<input id='table' type='file' accept='.tsv,.csv,.txt' required></label>
-    <label>Tip ID column<select id='id' required><option value='id'>id</option></select></label>
-    <label>Variant column<select id='variant' required><option value='variant'>variant</option></select></label>
+    <label>Newick or NEXUS tree<input id='tree' type='file' accept='.nwk,.newick,.tree,.treefile,.tre,.nex,.nexus,.txt'></label>
+    <label>Metadata TSV / CSV (optional)<input id='table' type='file' accept='.tsv,.csv,.txt'></label>
+    <label>Tip ID column<select id='id'><option value='id'>id</option></select></label>
+    <label>Variant column<select id='variant'><option value='variant'>variant</option></select></label>
     <button class='primary'>Load project</button>
   </form>
 </div>
@@ -164,7 +164,7 @@
 </main>
 
 <footer class='statusbar'>
-  <span id='report' role='status'>Open or drop a Newick tree and metadata table (TSV/CSV) to begin.</span>
+  <span id='report' role='status'>Open or drop a Newick/NEXUS tree (and optional TSV/CSV metadata) to begin.</span>
   <button id='audit-btn' type='button' popovertarget='audit-popover' hidden>Import audit</button>
 </footer>
 

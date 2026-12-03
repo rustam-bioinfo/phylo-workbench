@@ -1,4 +1,4 @@
-import { importProject, previewTableHeaders } from './import.mjs';
+import { importProject, attachMetadata, previewTableHeaders } from './import.mjs';
 import { layoutTree } from './layout.mjs';
 import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
@@ -33,7 +33,7 @@ const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
 let project, geometry, circularPath = null, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
-let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null;
+let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
 
@@ -88,6 +88,7 @@ async function populateColumns(file) {
 }
 
 function renderAudit(annotations) {
+  if (!project?.hasMetadata) { auditBtn.hidden = true; return; }
   const summary = el('audit-summary'), body = el('audit-body');
   const groups = [
     ['Unmatched tips', annotations.unmatched],
@@ -186,7 +187,13 @@ function rebuildTrackCache() {
 }
 
 function renderTracks() {
-  if (!project) { trackList.replaceChildren(); return; }
+  if (!project || !project.metadata.columns.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No metadata loaded. Drop a TSV/CSV or open project to attach metadata.';
+    trackList.replaceChildren(empty);
+    return;
+  }
   trackList.replaceChildren(...project.metadata.columns.map(col => {
     const label = document.createElement('label');
     label.className = 'track-item';
@@ -266,7 +273,7 @@ document.body.addEventListener('drop', async event => {
   let assigned = false;
   for (const file of files) {
     const lower = file.name.toLowerCase();
-    if (/\.(nwk|newick|tree|treefile)$/.test(lower)) {
+    if (/\.(nwk|newick|tree|treefile|tre|nex|nexus)$/.test(lower)) {
       assignFile(el('tree'), file); assigned = true;
     } else if (/\.(tsv|csv|txt)$/.test(lower)) {
       assignFile(el('table'), file); await populateColumns(file); assigned = true;
@@ -276,7 +283,7 @@ document.body.addEventListener('drop', async event => {
 });
 
 function clearSelection() {
-  selection = null; focusedTip = '';
+  selection = null; selectionKind = ''; focusedTip = '';
   const hint = document.createElement('p');
   hint.className = 'muted';
   hint.textContent = 'Click any tip or internal branch on the canvas to inspect metadata and export clades.';
@@ -644,19 +651,24 @@ function renderInspector(hit) {
     add(project.layout.mode === 'phylogram' ? 'Root-to-tip distance' : 'Root-to-tip edges', formatNumber(point.x));
     const row = project.metadata.byTip.get(ids[0]);
     if (row) for (const [key, value] of Object.entries(row)) add(key, value === '' ? '(empty)' : value);
-    else add('Metadata', 'No matching row');
+    else if (project.hasMetadata) add('Metadata', 'No matching row');
   } else {
     if (point.node.name) add('Node label', point.node.name);
     add('Tips', String(ids.length));
-    const counts = new Map();
-    let none = 0;
-    for (const id of ids) {
-      const v = variantsByTip.get(id);
-      if (v) counts.set(v, (counts.get(v) ?? 0) + 1); else none += 1;
+    if (project.hasMetadata) {
+      const counts = new Map();
+      let none = 0;
+      for (const id of ids) {
+        const v = variantsByTip.get(id);
+        if (v) counts.set(v, (counts.get(v) ?? 0) + 1); else none += 1;
+      }
+      const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([v, n]) => `${v} (${n})`);
+      if (none) top.push(`no variant (${none})`);
+      add(`${project.variantColumn} (top)`, top.join(', ') || 'none');
     }
-    const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([v, n]) => `${v} (${n})`);
-    if (none) top.push(`no variant (${none})`);
-    add(`${project.variantColumn} (top)`, top.join(', ') || 'none');
+  }
+  if (point.node.meta) {
+    for (const [key, value] of Object.entries(point.node.meta)) add(`Tree: ${key}`, value);
   }
   const actions = document.createElement('div');
   actions.className = 'inspector-actions';
@@ -667,7 +679,7 @@ function renderInspector(hit) {
     setTimeout(() => { button.textContent = label; }, 1200);
   }));
   if (!isTip) {
-    const headers = [project.idColumn, ...project.metadata.columns];
+    const headers = project.hasMetadata ? [project.idColumn, ...project.metadata.columns] : ['id'];
     actions.append(
       actionButton('Download TSV', () => download(`clade_${ids.length}_tips.tsv`, cladeTsv(headers, project.metadata.byTip, ids), 'text/tab-separated-values')),
       actionButton('Download Newick', () => download(`clade_${ids.length}_tips.nwk`, `${cladeNewick(point)}\n`, 'text/plain'))
@@ -677,6 +689,7 @@ function renderInspector(hit) {
 }
 function inspect(hit) {
   selection = hit.point;
+  selectionKind = hit.kind;
   focusedTip = hit.kind === 'tip' ? hit.point.node.name : '';
   renderInspector(hit);
   toggleDock(true);
@@ -777,7 +790,7 @@ function saveWorkspace() {
   download('phylo-workbench_workspace.json', serializeState(state), 'application/json');
 }
 function applyWorkspace(text) {
-  if (!project) throw new Error('Load a tree and metadata table first');
+  if (!project) throw new Error('Load a tree first');
   const s = parseState(text);
   const v = s.view;
   const known = new Set(project.metadata.columns);
@@ -855,27 +868,50 @@ pinButton.onclick = () => {
 clearPinsButton.onclick = () => {
   pinnedVariants = []; renderLegend(); schedule();
 };
+function updateStatusReport() {
+  if (!project) return;
+  const { layout, annotations, hasMetadata } = project;
+  el('report').textContent = hasMetadata
+    ? `${layout.tips.length} tips · ${layout.mode} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`
+    : `${layout.tips.length} tips · ${layout.mode} · no metadata`;
+}
 el('table').addEventListener('change', event => populateColumns(event.target.files[0]));
 el('import').addEventListener('submit', async event => {
   event.preventDefault();
   const button = event.submitter; button.disabled = true;
   try {
+    const treeFile = el('tree').files[0];
+    const tableFile = el('table').files[0];
+    if (!treeFile && !tableFile) throw new Error('Select a tree file (or a metadata table for the current tree)');
+    if (!treeFile && !project) throw new Error('Select a Newick or NEXUS tree file');
     const id = el('id').value.trim(), variant = el('variant').value.trim();
-    const [tree, table] = await Promise.all([el('tree').files[0].text(), el('table').files[0].text()]);
-    project = importProject(tree, table, id, variant); geometry = undefined; circularPath = null; focusedTip = '';
-    clearSelection();
-    ladderSelect.value = 'none'; midpointToggle.checked = false;
-    activeTracks = [variant]; pinnedVariants = [];
-    buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
-    const { layout, annotations } = project;
-    tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
-    variantsByTip = new Map([...annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
-    Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
-    Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
-    el('report').textContent = `${layout.tips.length} tips · ${layout.mode} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`;
-    renderAudit(annotations);
-    el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
-    fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
+    if (treeFile) {
+      const [treeText, tableText] = await Promise.all([treeFile.text(), tableFile ? tableFile.text() : Promise.resolve('')]);
+      project = importProject(treeText, tableText, id, variant);
+      geometry = undefined; circularPath = null; focusedTip = '';
+      clearSelection();
+      ladderSelect.value = 'none'; midpointToggle.checked = false;
+      activeTracks = project.hasMetadata ? [variant] : [];
+      pinnedVariants = [];
+      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
+      tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
+      variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
+      Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
+      Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
+      el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
+      fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
+    } else {
+      const tableText = await tableFile.text();
+      Object.assign(project, attachMetadata(project, tableText, id, variant));
+      activeTracks = [variant]; pinnedVariants = [];
+      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
+      variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
+      selectVariant(''); updateCatalog(); updateTipSearch();
+      if (selection) renderInspector({ kind: selectionKind, point: selection });
+      schedule();
+    }
+    updateStatusReport();
+    renderAudit(project.annotations);
     el('project').hidePopover();
   } catch (error) {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
@@ -893,5 +929,6 @@ el('catalog').onchange = event => selectVariant(event.target.value);
 tipSearch.oninput = updateTipSearch;
 tipResults.onchange = event => { if (event.target.value) focusTip(event.target.value); };
 el('prev').onclick = () => jump(-1); el('next').onclick = () => jump(1);
+renderTracks();
 renderLegend();
 syncMode();
