@@ -13,6 +13,9 @@ export function parseState(text) {
   const strs = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
   const num = (value, low, high, fallback) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
   const view = raw.view && typeof raw.view === 'object' ? raw.view : {};
+  const rootSplit = strs(view.rootSplit);
+  let rooting = ['input', 'midpoint', 'custom'].includes(view.rooting) ? view.rooting : (view.midpoint === true ? 'midpoint' : 'input');
+  if (rooting === 'custom' && !rootSplit.length) rooting = 'input';
   return {
     idColumn: str(raw.idColumn),
     variantColumn: str(raw.variantColumn),
@@ -22,7 +25,8 @@ export function parseState(text) {
     view: {
       layout: view.layout === 'polar' ? 'polar' : 'rect',
       order: ['none', 'desc', 'asc'].includes(view.order) ? view.order : 'none',
-      midpoint: view.midpoint === true,
+      rooting,
+      rootSplit,
       support: view.support === true,
       minSupport: num(view.minSupport, -Infinity, Infinity, 70),
       rotation: num(view.rotation, 0, 360, 0),

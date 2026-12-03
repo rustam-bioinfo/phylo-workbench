@@ -2,7 +2,7 @@ import { importProject, attachMetadata, previewTableHeaders } from './import.mjs
 import { layoutTree } from './layout.mjs';
 import { circularGeometry } from './circular.mjs';
 import { findTips } from './tip-search.mjs';
-import { ladderize, midpointRoot, parseSupport, niceScaleBar } from './tree-ops.mjs';
+import { ladderize, midpointRoot, rerootAtSplit, parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { assignColors, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
@@ -13,7 +13,8 @@ const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
 const workbench = el('workbench'), dockToggle = el('dock-toggle');
 const modeRectBtn = el('mode-rect'), modePolarBtn = el('mode-polar');
-const ladderSelect = el('ladder'), midpointToggle = el('midpoint');
+const ladderSelect = el('ladder'), rootingSelect = el('rooting');
+const customRootOption = rootingSelect.querySelector('option[value="custom"]');
 const supportToggle = el('support'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
 const rectControls = el('rect-controls'), polarControls = el('polar-controls');
 const rotation = el('rotation'), sweep = el('sweep'), lengths = el('lengths');
@@ -34,6 +35,7 @@ const circle = { x: 0, y: 0, scale: 1 };
 let project, geometry, circularPath = null, frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
+let rootSplit = [];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
 
@@ -291,10 +293,16 @@ function clearSelection() {
   schedule();
 }
 
+function rootedTree() {
+  const rooting = rootingSelect.value;
+  if (rooting === 'midpoint') return midpointRoot(project.root);
+  if (rooting === 'custom' && rootSplit.length) return rerootAtSplit(project.root, rootSplit);
+  return project.root;
+}
+
 function rebuildLayout() {
   if (!project) return;
-  let tree = project.root;
-  if (midpointToggle.checked) tree = midpointRoot(tree);
+  let tree = rootedTree();
   if (ladderSelect.value !== 'none') tree = ladderize(tree, ladderSelect.value);
   project.layout = layoutTree(tree);
   tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
@@ -304,6 +312,24 @@ function rebuildLayout() {
   syncRows(rect.top);
   updateTipSearch();
   schedule();
+}
+
+function rerootHere(point) {
+  if (!project || !point.parent) return;
+  const ids = cladeTipIds(point);
+  const all = project.layout.tips.map(tip => tip.node.name);
+  let split = ids;
+  if (ids.length * 2 > all.length) {
+    const inside = new Set(ids);
+    split = all.filter(id => !inside.has(id));
+  }
+  try { rerootAtSplit(project.root, split); }
+  catch (error) { el('report').textContent = `Reroot failed: ${error.message}`; return; }
+  rootSplit = split;
+  customRootOption.disabled = false;
+  rootingSelect.value = 'custom';
+  rebuildLayout();
+  el('report').textContent = `Rerooted on the branch above ${ids.length === 1 ? ids[0] : `a ${ids.length}-tip clade`}`;
 }
 
 function ensureGeometry() {
@@ -685,6 +711,7 @@ function renderInspector(hit) {
       actionButton('Download Newick', () => download(`clade_${ids.length}_tips.nwk`, `${cladeNewick(point)}\n`, 'text/plain'))
     );
   }
+  if (point.parent) actions.append(actionButton('Reroot here', () => rerootHere(point)));
   inspector.replaceChildren(head, list, actions);
 }
 function inspect(hit) {
@@ -776,7 +803,8 @@ function saveWorkspace() {
     view: {
       layout: layoutMode,
       order: ladderSelect.value,
-      midpoint: midpointToggle.checked,
+      rooting: rootingSelect.value,
+      rootSplit,
       support: supportToggle.checked,
       minSupport: Number(supportMin.value),
       rotation: Number(rotation.value),
@@ -793,13 +821,22 @@ function applyWorkspace(text) {
   if (!project) throw new Error('Load a tree first');
   const s = parseState(text);
   const v = s.view;
+  const notes = [];
   const known = new Set(project.metadata.columns);
   activeTracks = s.tracks.filter(col => known.has(col));
   pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
+  let rooting = v.rooting;
+  rootSplit = v.rootSplit;
+  if (rooting === 'custom') {
+    try { rerootAtSplit(project.root, rootSplit); }
+    catch { rooting = 'input'; rootSplit = []; notes.push('saved custom root not found in this tree'); }
+  }
+  customRootOption.disabled = !rootSplit.length;
+  rootingSelect.value = rooting;
   layoutMode = v.layout === 'polar' ? 'polar' : 'rect';
   modeRectBtn.classList.toggle('active', !polar());
   modePolarBtn.classList.toggle('active', polar());
-  ladderSelect.value = v.order; midpointToggle.checked = v.midpoint;
+  ladderSelect.value = v.order;
   supportToggle.checked = v.support; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
@@ -808,7 +845,6 @@ function applyWorkspace(text) {
   renderTracks(); renderLegend(); rebuildLayout();
   const variant = project.annotations.variants.has(s.selectedVariant) ? s.selectedVariant : '';
   selectVariant(variant); updateCatalog(); syncMode();
-  const notes = [];
   if (s.idColumn && (s.idColumn !== project.idColumn || s.variantColumn !== project.variantColumn)) {
     notes.push(`saved with columns ${s.idColumn} and ${s.variantColumn}`);
   }
@@ -890,7 +926,7 @@ el('import').addEventListener('submit', async event => {
       project = importProject(treeText, tableText, id, variant);
       geometry = undefined; circularPath = null; focusedTip = '';
       clearSelection();
-      ladderSelect.value = 'none'; midpointToggle.checked = false;
+      ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
       activeTracks = project.hasMetadata ? [variant] : [];
       pinnedVariants = [];
       buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
@@ -918,7 +954,7 @@ el('import').addEventListener('submit', async event => {
   } finally { button.disabled = false; }
 });
 ladderSelect.onchange = rebuildLayout;
-midpointToggle.onchange = rebuildLayout;
+rootingSelect.onchange = rebuildLayout;
 supportToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
 for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };

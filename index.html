@@ -90,7 +90,14 @@
               <option value='asc'>Ladderize up</option>
             </select>
           </label>
-          <label class='check'><input id='midpoint' type='checkbox'> Midpoint root</label>
+          <label class='field'>Rooting
+            <select id='rooting'>
+              <option value='input'>Input root</option>
+              <option value='midpoint'>Midpoint</option>
+              <option value='custom' disabled>Custom (rerooted)</option>
+            </select>
+          </label>
+          <p class='muted'>Click a branch, then use Reroot here in the Inspect tab.</p>
         </div>
 
         <div class='control-group' id='rect-controls'>
