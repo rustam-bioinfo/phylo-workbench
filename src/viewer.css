@@ -13,6 +13,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -258,7 +259,6 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); }
   flex-direction: column;
   gap: 14px;
 }
-.tab-panel[hidden] { display: none; }
 
 .control-group {
   display: flex;
