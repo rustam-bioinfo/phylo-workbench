@@ -19,7 +19,7 @@ const customRootOption = rootingSelect.querySelector('option[value="custom"]');
 const supportToggle = el('support'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
 const rectControls = el('rect-controls'), polarControls = el('polar-controls');
 const rotation = el('rotation'), sweep = el('sweep'), lengths = el('lengths');
-const zoom = el('zoom'), zoomWrap = el('zoom-wrap'), widthZoom = el('width-zoom'), widthWrap = el('width-wrap');
+const zoom = el('zoom'), widthZoom = el('width-zoom');
 const fitButton = el('btn-fit'), svgButton = el('btn-svg'), saveButton = el('btn-save'), loadButton = el('btn-load');
 const stateInput = el('state-file');
 const pinButton = el('btn-pin'), clearPinsButton = el('btn-clear-pins');
@@ -396,8 +396,6 @@ function syncMode() {
   polarControls.hidden = !polar();
   rectControls.hidden = polar();
   supportMinWrap.hidden = polar() || !supportToggle.checked;
-  zoomWrap.hidden = polar();
-  widthWrap.hidden = polar();
   trackHead.hidden = polar();
   trackHead.style.display = polar() ? 'none' : '';
   scroll.style.overflowY = polar() ? 'hidden' : '';

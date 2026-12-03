@@ -61,8 +61,6 @@
       <canvas id='canvas' aria-label='Tree and tip annotations' role='img'></canvas>
       <div class='hud' aria-label='View controls'>
         <button id='btn-fit' type='button' disabled title='Fit tree (F)'>Fit</button>
-        <label id='zoom-wrap' class='hud-slider'>Row <input id='zoom' type='range' min='0.001' max='80' step='any' value='20'></label>
-        <label id='width-wrap' class='hud-slider'>Width <input id='width-zoom' type='range' min='1' max='16' step='0.1' value='1'></label>
       </div>
       <details class='legend-card' id='legend-card' open>
         <summary>Color legend</summary>
@@ -102,7 +100,9 @@
         </div>
 
         <div class='control-group' id='rect-controls'>
-          <h3>Branch support</h3>
+          <h3>Rectangular geometry</h3>
+          <label class='field'>Row height <input id='zoom' type='range' min='0.001' max='80' step='any' value='20'></label>
+          <label class='field'>Branch width <input id='width-zoom' type='range' min='1' max='16' step='0.1' value='1'></label>
           <label class='check'><input id='support' type='checkbox'> Show support values</label>
           <label class='field' id='support-min-wrap' hidden>Min support
             <input id='support-min' type='number' value='70' step='any'>
