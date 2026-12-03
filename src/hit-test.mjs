@@ -52,3 +52,24 @@ export function hitPolar(geom, view, px, py, tolerance = 4) {
   }
   return best ? { kind: best.point.children.length ? 'clade' : 'tip', point: best.point } : null;
 }
+
+export function hitUnrooted(geom, view, px, py, tolerance = 5) {
+  const { cx, cy, scale } = view;
+  let bestTip = null, bestTipDist = tolerance + 2;
+  for (const t of geom.tips) {
+    const d = Math.hypot(px - (cx + t.x * scale), py - (cy + t.y * scale));
+    if (d <= bestTipDist) { bestTip = t; bestTipDist = d; }
+  }
+  if (bestTip) return { kind: 'tip', point: bestTip.point };
+  let best = null, bestDist = tolerance + 1e-9;
+  for (const p of geom.points) {
+    if (!p.parent) continue;
+    const d = segmentDistance(
+      px, py,
+      cx + p.parent.x * scale, cy + p.parent.y * scale,
+      cx + p.x * scale, cy + p.y * scale
+    );
+    if (d <= bestDist) { best = p; bestDist = d; }
+  }
+  return best ? { kind: best.point.children.length ? 'clade' : 'tip', point: best.point } : null;
+}

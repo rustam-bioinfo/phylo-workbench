@@ -16,6 +16,7 @@
     <div class='seg' role='group' aria-label='Tree layout'>
       <button type='button' id='mode-rect' data-mode='rect' class='active'>Rectangular</button>
       <button type='button' id='mode-polar' data-mode='polar'>Circular</button>
+      <button type='button' id='mode-unrooted' data-mode='unrooted'>Unrooted</button>
     </div>
   </div>
   <div class='topbar-group'>
@@ -116,6 +117,13 @@
           <label class='field'>Rotation <input id='rotation' type='range' min='0' max='360' value='0'></label>
           <label class='field'>Arc angle <input id='sweep' type='range' min='90' max='360' value='360'></label>
           <label class='check'><input id='lengths' type='checkbox' checked> Use branch lengths</label>
+        </div>
+
+        <div class='control-group' id='unrooted-controls' hidden>
+          <h3>Unrooted geometry</h3>
+          <label class='field'>Rotation <input id='unrooted-rotation' type='range' min='0' max='360' value='0'></label>
+          <label class='check'><input id='unrooted-lengths' type='checkbox' checked> Use branch lengths</label>
+          <p class='muted'>Tips are colored by pinned variants or the first active metadata track.</p>
         </div>
 
         <div class='control-group'>

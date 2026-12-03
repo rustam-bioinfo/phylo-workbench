@@ -16,6 +16,7 @@ export function parseState(text) {
   const rootSplit = strs(view.rootSplit);
   let rooting = ['input', 'midpoint', 'custom'].includes(view.rooting) ? view.rooting : (view.midpoint === true ? 'midpoint' : 'input');
   if (rooting === 'custom' && !rootSplit.length) rooting = 'input';
+  const layout = ['rect', 'polar', 'unrooted'].includes(view.layout) ? view.layout : 'rect';
   return {
     idColumn: str(raw.idColumn),
     variantColumn: str(raw.variantColumn),
@@ -23,7 +24,7 @@ export function parseState(text) {
     pinned: strs(raw.pinned).slice(0, 10),
     selectedVariant: str(raw.selectedVariant),
     view: {
-      layout: view.layout === 'polar' ? 'polar' : 'rect',
+      layout,
       order: ['none', 'desc', 'asc'].includes(view.order) ? view.order : 'none',
       rooting,
       rootSplit,

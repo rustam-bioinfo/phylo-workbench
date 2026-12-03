@@ -160,8 +160,49 @@ function polarSvg(o) {
   return { width, height, parts };
 }
 
+function unrootedSvg(o) {
+  const { geometry: g, tracks, legend } = o;
+  const n = g.tips.length;
+  const labels = o.showLabels !== false && n <= 200;
+  const R = 360, margin = 24;
+  const labelSpace = labels ? 80 : 12;
+  const half = R + labelSpace + margin;
+  const size = half * 2;
+  const scale = g.outerRadius ? R / g.outerRadius : 1;
+  const unit = g.mode === 'phylogram' ? niceScaleBar(g.outerRadius) : 0;
+  const lg = legendSvg(legend, margin, size);
+  const width = Math.max(size, margin * 2 + lg.width);
+  const height = size + lg.height + margin;
+  const cx = width / 2, cy = half;
+  const parts = [];
+  const d = [];
+  for (const p of g.points) {
+    if (p.parent) d.push(`M${num(cx + p.parent.x * scale)} ${num(cy + p.parent.y * scale)}L${num(cx + p.x * scale)} ${num(cy + p.y * scale)}`);
+  }
+  parts.push(`<path d="${d.join('')}" fill="none" stroke="#3c4b5e" stroke-width="0.9"/>`);
+  const primaryTrack = tracks[0];
+  for (const t of g.tips) {
+    const tx = cx + t.x * scale, ty = cy + t.y * scale;
+    const color = primaryTrack ? primaryTrack.colorOf(t.point.node.name) : '#287687';
+    parts.push(`<circle cx="${num(tx)}" cy="${num(ty)}" r="${n > 500 ? 1.5 : 2.5}" fill="${esc(color)}"/>`);
+    if (labels) {
+      const deg = ((((t.angle * 180) / Math.PI) % 360) + 360) % 360;
+      const flip = deg > 90 && deg < 270;
+      const lx = tx + Math.cos(t.angle) * 5, ly = ty + Math.sin(t.angle) * 5;
+      parts.push(`<text transform="translate(${num(lx)} ${num(ly)}) rotate(${num(flip ? deg + 180 : deg)})" text-anchor="${flip ? 'end' : 'start'}" font-size="8" dy="2.5">${esc(t.point.node.name)}</text>`);
+    }
+  }
+  if (unit) scaleBar(parts, margin, margin + 14, unit * scale, unit);
+  parts.push(...lg.parts);
+  return { width, height, parts };
+}
+
 export function buildSvg(options) {
-  const body = options.mode === 'polar' ? polarSvg(options) : rectSvg(options);
+  const body = options.mode === 'polar'
+    ? polarSvg(options)
+    : options.mode === 'unrooted'
+      ? unrootedSvg(options)
+      : rectSvg(options);
   const w = num(body.width), h = num(body.height);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" ${FONT}>\n<rect width="100%" height="100%" fill="#ffffff"/>\n${body.parts.join('\n')}\n</svg>\n`;
 }
