@@ -5,6 +5,7 @@
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>Phylo Workbench</title>
 <link rel='stylesheet' href='./src/viewer.css'>
+<link rel='stylesheet' href='./src/focus.css'>
 </head>
 <body>
 <header class='topbar'>
@@ -53,6 +54,13 @@
 
 <main class='workbench' id='workbench'>
   <section class='stage'>
+    <div class='focus-banner' id='focus-banner' hidden>
+      <span id='focus-label'></span>
+      <span class='focus-actions'>
+        <button type='button' id='focus-back'>Back one level</button>
+        <button type='button' id='focus-full'>Full tree</button>
+      </span>
+    </div>
     <div class='track-head' id='track-head'>
       <span>Tree</span>
       <span>Tip ID · Variant</span>
@@ -96,7 +104,7 @@
               <option value='custom' disabled>Custom (rerooted)</option>
             </select>
           </label>
-          <p class='muted'>Click a branch, then use Reroot here or Collapse clade in the Inspect tab.</p>
+          <p class='muted'>Click a branch, then use Reroot here, Collapse clade, or Focus clade in the Inspect tab.</p>
           <button id='btn-expand-all' type='button' disabled>Expand all clades</button>
         </div>
 

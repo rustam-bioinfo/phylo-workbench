@@ -1,6 +1,35 @@
+import { layoutTree } from './layout.mjs';
+
 export function cladeKey(layout, point) {
   if (!point.parent || point.maxY <= point.minY) return null;
   return JSON.stringify(layout.tips.slice(point.minY, point.maxY + 1).map(tip => tip.node.name).sort());
+}
+
+export function resolveClade(layout, key) {
+  let ids;
+  try { ids = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(ids) || ids.length < 2 || new Set(ids).size !== ids.length) return null;
+  const rowById = new Map();
+  const ambiguous = new Set();
+  for (const tip of layout.tips) {
+    const id = tip.node.name;
+    if (rowById.has(id)) ambiguous.add(id);
+    rowById.set(id, tip.y);
+  }
+  let first = Infinity, last = -Infinity;
+  for (const id of ids) {
+    const row = rowById.get(id);
+    if (row === undefined || ambiguous.has(id)) return null;
+    first = Math.min(first, row);
+    last = Math.max(last, row);
+  }
+  if (last - first + 1 !== ids.length) return null;
+  return layout.nodes.find(p => p.parent && p.minY === first && p.maxY === last) ?? null;
+}
+
+export function focusLayout(layout, key, options = {}) {
+  const point = resolveClade(layout, key);
+  return point ? layoutTree(point.node, options) : null;
 }
 
 export function collapseLayout(layout, keys) {

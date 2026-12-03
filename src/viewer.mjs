@@ -4,7 +4,7 @@ import { circularGeometry } from './circular.mjs';
 import { unrootedGeometry } from './unrooted.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, rerootAtSplit, parseSupport, niceScaleBar } from './tree-ops.mjs';
-import { cladeKey, collapseLayout } from './clade-view.mjs';
+import { cladeKey, collapseLayout, focusLayout } from './clade-view.mjs';
 import { assignColors, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar, hitUnrooted } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
@@ -29,6 +29,7 @@ const pinButton = el('btn-pin'), clearPinsButton = el('btn-clear-pins');
 const trackList = el('track-list'), legendList = el('legend-list');
 const tipSearch = el('tip-search'), tipStatus = el('tip-status'), tipResults = el('tip-results');
 const inspector = el('inspector'), trackHead = el('track-head'), auditBtn = el('audit-btn');
+const focusBanner = el('focus-banner'), focusLabel = el('focus-label'), focusBack = el('focus-back'), focusFull = el('focus-full');
 const tabButtons = [...document.querySelectorAll('.dock-tabs [role="tab"]')];
 const tabPanels = [...document.querySelectorAll('.tab-panel')];
 
@@ -42,10 +43,11 @@ let project, viewLayout = null, geometry, circularPath = null, unrootedGeom = nu
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
-let rootSplit = [], collapsedKeys = new Set();
+let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
 const activeLayout = () => viewLayout ?? project?.layout ?? null;
+const isFocused = () => Boolean(project?.fullLayout && project.layout !== project.fullLayout);
 const visibleRowForTip = id => {
   const tip = tipsById.get(id);
   if (!tip) return null;
@@ -332,22 +334,54 @@ function rebuildViewLayout() {
   schedule();
 }
 
+function updateFocusBanner() {
+  const focused = isFocused();
+  focusBanner.hidden = !focused;
+  if (!focused) return;
+  const name = project.layout.nodes[0].node.name;
+  const level = focusStack.length > 1 ? ` (level ${focusStack.length})` : '';
+  focusLabel.textContent = `Focused on ${name ? `${name} \u00b7 ` : ''}${project.layout.tips.length} tips${level}`;
+  focusBack.hidden = focusStack.length < 2;
+}
+
 function rebuildLayout() {
   if (!project) return;
   let tree = rootedTree();
   if (ladderSelect.value !== 'none') tree = ladderize(tree, ladderSelect.value);
-  project.layout = layoutTree(tree, { branchLengths: rectLengths.checked });
-  tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
+  const options = { branchLengths: rectLengths.checked };
+  const full = layoutTree(tree, options);
+  project.fullLayout = full;
+  let layout = full;
+  while (focusStack.length) {
+    const focused = focusLayout(full, focusStack.at(-1), options);
+    if (focused) { layout = focused; break; }
+    focusStack.pop();
+  }
+  project.layout = layout;
+  tipsById = new Map(layout.tips.map(point => [point.node.name, point]));
   rebuildViewLayout();
+  updateFocusBanner();
   updateTipSearch();
   updateStatusReport();
 }
+
+function setFocus(stack) {
+  if (!project) return;
+  focusStack = stack;
+  Object.assign(circle, { x: 0, y: 0, scale: 1 });
+  Object.assign(rect, { x: 0, top: 0, width: 1 });
+  widthZoom.value = 1;
+  rebuildLayout();
+  fitView();
+}
+focusBack.onclick = () => setFocus(focusStack.slice(0, -1));
+focusFull.onclick = () => setFocus([]);
 
 function rerootHere(point) {
   const source = point.source ?? point;
   if (!project || !source.parent) return;
   const ids = cladeTipIds(source);
-  const all = project.layout.tips.map(tip => tip.node.name);
+  const all = project.fullLayout.tips.map(tip => tip.node.name);
   let split = ids;
   if (ids.length * 2 > all.length) {
     const inside = new Set(ids);
@@ -356,6 +390,7 @@ function rerootHere(point) {
   try { rerootAtSplit(project.root, split); }
   catch (error) { el('report').textContent = `Reroot failed: ${error.message}`; return; }
   rootSplit = split;
+  focusStack = [];
   customRootOption.disabled = false;
   rootingSelect.value = 'custom';
   rebuildLayout();
@@ -872,7 +907,10 @@ function renderInspector(hit) {
     dt.textContent = key; dd.textContent = value; list.append(dt, dd);
   };
   if (isTip) {
-    add(project.layout.mode === 'phylogram' ? 'Root-to-tip distance' : 'Root-to-tip edges', formatNumber(source.x));
+    const distLabel = project.layout.mode === 'phylogram'
+      ? (isFocused() ? 'Distance from focus root' : 'Root-to-tip distance')
+      : (isFocused() ? 'Edges from focus root' : 'Root-to-tip edges');
+    add(distLabel, formatNumber(source.x));
     const row = project.metadata.byTip.get(ids[0]);
     if (row) for (const [key, value] of Object.entries(row)) add(key, value === '' ? '(empty)' : value);
     else if (project.hasMetadata) add('Metadata', 'No matching row');
@@ -925,6 +963,8 @@ function renderInspector(hit) {
           }));
         }
       }
+      const focusKey = cladeKey(project.layout, source);
+      if (focusKey) actions.append(actionButton('Focus clade', () => setFocus([...focusStack, focusKey])));
     }
   }
   if (source.parent) actions.append(actionButton('Reroot here', () => rerootHere(source)));
@@ -1059,6 +1099,7 @@ function applyWorkspace(text) {
   customRootOption.disabled = !rootSplit.length;
   rootingSelect.value = rooting;
   collapsedKeys = new Set(v.collapsed);
+  focusStack = [];
   layoutMode = ['rect', 'polar', 'unrooted'].includes(v.layout) ? v.layout : 'rect';
   modeRectBtn.classList.toggle('active', layoutMode === 'rect');
   modePolarBtn.classList.toggle('active', layoutMode === 'polar');
@@ -1137,9 +1178,10 @@ function updateStatusReport() {
   if (!project) return;
   const { layout, annotations, hasMetadata } = project;
   const collapsedNote = collapsedKeys.size ? ` · ${collapsedKeys.size} collapsed` : '';
+  const focusNote = isFocused() ? ` · focused (of ${project.fullLayout.tips.length})` : '';
   el('report').textContent = hasMetadata
-    ? `${layout.tips.length} tips · ${layout.mode}${collapsedNote} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`
-    : `${layout.tips.length} tips · ${layout.mode}${collapsedNote} · no metadata`;
+    ? `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`
+    : `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · no metadata`;
 }
 el('table').addEventListener('change', event => populateColumns(event.target.files[0]));
 el('import').addEventListener('submit', async event => {
@@ -1154,6 +1196,8 @@ el('import').addEventListener('submit', async event => {
     if (treeFile) {
       const [treeText, tableText] = await Promise.all([treeFile.text(), tableFile ? tableFile.text() : Promise.resolve('')]);
       project = importProject(treeText, tableText, id, variant);
+      project.fullLayout = project.layout;
+      focusStack = [];
       geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
       collapsedKeys = new Set();
       clearSelection();
@@ -1169,6 +1213,7 @@ el('import').addEventListener('submit', async event => {
       Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
       Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
       el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
+      updateFocusBanner();
       fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
     } else {
       const tableText = await tableFile.text();
@@ -1188,7 +1233,7 @@ el('import').addEventListener('submit', async event => {
   } finally { button.disabled = false; }
 });
 ladderSelect.onchange = rebuildLayout;
-rootingSelect.onchange = rebuildLayout;
+rootingSelect.onchange = () => { focusStack = []; rebuildLayout(); };
 rectLengths.onchange = rebuildLayout;
 alignTips.onchange = () => { schedule(); };
 supportToggle.onchange = () => { syncMode(); };
