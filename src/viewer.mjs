@@ -5,6 +5,7 @@ import { unrootedGeometry } from './unrooted.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, rerootAtSplit, parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { cladeKey, collapseLayout, focusLayout, resolveHighlights } from './clade-view.mjs';
+import { computeBranchColors, supportMarkerStyle } from './branch-style.mjs';
 import { assignColors, analyzeNumericColumn, continuousColor, rampHexStops, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar, hitUnrooted } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
@@ -18,7 +19,8 @@ const modeRectBtn = el('mode-rect'), modePolarBtn = el('mode-polar'), modeUnroot
 const ladderSelect = el('ladder'), rootingSelect = el('rooting'), expandAllBtn = el('btn-expand-all');
 const customRootOption = rootingSelect.querySelector('option[value="custom"]');
 const rectLengths = el('rect-lengths'), alignTips = el('align-tips');
-const supportToggle = el('support'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
+const colorBranchesToggle = el('color-branches');
+const supportToggle = el('support'), supportDotsToggle = el('support-dots'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
 const rectControls = el('rect-controls'), polarControls = el('polar-controls'), unrootedControls = el('unrooted-controls');
 const rotation = el('rotation'), sweep = el('sweep'), lengths = el('lengths');
 const unrootedRotation = el('unrooted-rotation'), unrootedLengths = el('unrooted-lengths');
@@ -43,7 +45,7 @@ let project, viewLayout = null, geometry, circularPath = null, unrootedGeom = nu
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
-let cladeHighlights = new Map(), resolvedHighlights = [];
+let cladeHighlights = new Map(), resolvedHighlights = [], branchColorMap = new Map();
 let pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -63,6 +65,22 @@ function colorForCell(col, rawValue) {
     if (stats) return continuousColor(rawValue, stats.min, stats.max, trackRamp);
   }
   return trackColors.get(col)?.get(rawValue) ?? MISSING_COLOR;
+}
+
+function rebuildBranchColors() {
+  const layout = activeLayout();
+  if (!project || !layout || !colorBranchesToggle.checked || !activeTracks.length) {
+    branchColorMap = new Map();
+    return;
+  }
+  const col = activeTracks[0];
+  const byTip = project.metadata.byTip;
+  branchColorMap = computeBranchColors(layout, id => {
+    const raw = byTip.get(id)?.[col];
+    if (raw == null || raw === '') return null;
+    const c = colorForCell(col, raw);
+    return c === MISSING_COLOR ? null : c;
+  });
 }
 
 function setTab(name) {
@@ -194,7 +212,7 @@ function buildTrackColors() {
 
 function rebuildTrackCache() {
   const layout = activeLayout();
-  if (!project || !layout || !activeTracks.length) { trackCache = []; return; }
+  if (!project || !layout || !activeTracks.length) { trackCache = []; rebuildBranchColors(); return; }
   const rows = layout.tips;
   const byTip = project.metadata.byTip;
   trackCache = activeTracks.map(col => {
@@ -221,6 +239,7 @@ function rebuildTrackCache() {
     flush();
     return { col, runsByColor };
   });
+  rebuildBranchColors();
 }
 
 function renderTracks() {
@@ -537,7 +556,7 @@ function syncMode() {
   polarControls.hidden = !polar();
   unrootedControls.hidden = !unrooted();
   rectControls.hidden = radial();
-  supportMinWrap.hidden = radial() || !supportToggle.checked;
+  supportMinWrap.hidden = radial() || (!supportToggle.checked && !supportDotsToggle.checked);
   trackHead.hidden = radial();
   trackHead.style.display = radial() ? 'none' : '';
   scroll.style.overflowY = radial() ? 'hidden' : '';
@@ -659,7 +678,26 @@ function drawUnrooted(w, h) {
     }
     ctx.restore();
   }
-  if (unrootedPath && branchRadius > 0) {
+  if (branchColorMap.size) {
+    ctx.lineWidth = 1.05;
+    const byColor = new Map();
+    for (const p of geom.points) {
+      if (!p.parent) continue;
+      const c = branchColorMap.get(p.point) ?? '#60738c';
+      let list = byColor.get(c);
+      if (!list) { list = []; byColor.set(c, list); }
+      list.push(p);
+    }
+    for (const [color, list] of byColor) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (const p of list) {
+        ctx.moveTo(cx + p.parent.x * scale, cy + p.parent.y * scale);
+        ctx.lineTo(cx + p.x * scale, cy + p.y * scale);
+      }
+      ctx.stroke();
+    }
+  } else if (unrootedPath && branchRadius > 0) {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(branchRadius, branchRadius);
@@ -745,7 +783,41 @@ function drawCircular(w, h) {
     }
     ctx.restore();
   }
-  if (circularPath && branchRadius > 0) {
+  if (branchColorMap.size) {
+    ctx.lineWidth = 0.9;
+    const edgesByColor = new Map();
+    const arcsByColor = new Map();
+    for (const p of geom.points) {
+      if (!p.parent) continue;
+      const c = branchColorMap.get(p.point) ?? '#60738c';
+      let list = edgesByColor.get(c);
+      if (!list) { list = []; edgesByColor.set(c, list); }
+      list.push(p);
+    }
+    for (const arc of geom.arcs) {
+      const c = branchColorMap.get(arc.point) ?? '#60738c';
+      let list = arcsByColor.get(c);
+      if (!list) { list = []; arcsByColor.set(c, list); }
+      list.push(arc);
+    }
+    const colors = new Set([...edgesByColor.keys(), ...arcsByColor.keys()]);
+    for (const color of colors) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (const p of edgesByColor.get(color) ?? []) {
+        const r0 = radius(p.parent.radius), r1 = radius(p.radius);
+        const cos = Math.cos(p.angle), sin = Math.sin(p.angle);
+        ctx.moveTo(cx + r0 * cos, cy + r0 * sin);
+        ctx.lineTo(cx + r1 * cos, cy + r1 * sin);
+      }
+      for (const arc of arcsByColor.get(color) ?? []) {
+        const r = radius(arc.radius);
+        ctx.moveTo(cx + r * Math.cos(arc.start), cy + r * Math.sin(arc.start));
+        ctx.arc(cx, cy, r, arc.start, arc.end);
+      }
+      ctx.stroke();
+    }
+  } else if (circularPath && branchRadius > 0) {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(branchRadius, branchRadius);
@@ -832,8 +904,10 @@ function drawRectangular(w, h) {
   const { gutter, offset, stride, spanX, xOf: x, yOf } = f;
   const y = p => yOf(p.y);
   const showSupport = supportToggle.checked && stride >= 10;
+  const showDots = supportDotsToggle.checked && stride >= 6;
   const minSup = Number(supportMin.value);
   const supportLabels = [];
+  const supportDots = [];
   const first = Math.max(0, Math.floor(offset / stride));
   const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
   if (resolvedHighlights.length) {
@@ -863,7 +937,12 @@ function drawRectangular(w, h) {
     ctx.fillRect(0, top, w, bottom - top);
   }
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, gutter, h); ctx.clip();
-  ctx.beginPath(); ctx.strokeStyle = '#60738c'; ctx.lineWidth = 1;
+  const segsByColor = new Map();
+  const addSeg = (color, x0, y0, x1, y1) => {
+    let list = segsByColor.get(color);
+    if (!list) { list = []; segsByColor.set(color, list); }
+    list.push(x0, y0, x1, y1);
+  };
   const collapsedWedges = [];
   if (nodes.length) {
     const stack = [nodes[0]];
@@ -872,25 +951,39 @@ function drawRectangular(w, h) {
       const minYpx = yOf(p.minY), maxYpx = yOf(p.maxY);
       if (maxYpx < 0 || minYpx > h) continue;
       const px = x(p), py = y(p);
-      if (p.parent && py >= 0 && py <= h) { ctx.moveTo(x(p.parent), py); ctx.lineTo(px, py); }
+      const color = branchColorMap.get(p) ?? '#60738c';
+      if (p.parent && py >= 0 && py <= h) addSeg(color, x(p.parent), py, px, py);
       if (p.collapsedKey && py >= -stride && py <= h + stride) {
         collapsedWedges.push([px, py]);
       }
       if (p.children.length) {
         if (maxYpx - minYpx < 0.75) continue;
         const a = y(p.children[0]), b = y(p.children.at(-1));
-        if (b >= 0 && a <= h) { ctx.moveTo(px, Math.max(0, a)); ctx.lineTo(px, Math.min(h, b)); }
-        if (showSupport && py >= 0 && py <= h) {
+        if (b >= 0 && a <= h) addSeg(color, px, Math.max(0, a), px, Math.min(h, b));
+        if ((showSupport || showDots) && py >= 0 && py <= h) {
           const val = parseSupport(p.node.name);
           if (val !== null && (!Number.isFinite(minSup) || val >= minSup)) {
-            supportLabels.push([p.node.name, px + 3, py - 3]);
+            if (showDots) {
+              const st = supportMarkerStyle(val, minSup);
+              if (st) supportDots.push([px, py, st]);
+            }
+            if (showSupport) supportLabels.push([p.node.name, px + (showDots ? 6 : 3), py - 3]);
           }
         }
         for (let i = p.children.length; i > 0; i -= 1) stack.push(p.children[i - 1]);
       }
     }
   }
-  ctx.stroke();
+  ctx.lineWidth = branchColorMap.size ? 1.2 : 1;
+  for (const [color, coords] of segsByColor) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < coords.length; i += 4) {
+      ctx.moveTo(coords[i], coords[i + 1]);
+      ctx.lineTo(coords[i + 2], coords[i + 3]);
+    }
+    ctx.stroke();
+  }
   if (alignTips.checked && stride >= 2) {
     ctx.save();
     ctx.strokeStyle = '#c5d2df';
@@ -914,6 +1007,17 @@ function drawRectangular(w, h) {
       ctx.lineTo(wx + 12, wy + halfH);
       ctx.closePath();
       ctx.fill();
+    }
+  }
+  if (supportDots.length) {
+    for (const [dx, dy, st] of supportDots) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, st.radius, 0, 2 * Math.PI);
+      ctx.fillStyle = st.kind === 'filled' ? st.color : '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
     }
   }
   if (supportLabels.length) {
@@ -1228,9 +1332,10 @@ function exportSvg() {
     mode: layoutMode,
     alignTips: alignTips.checked,
     highlights: resolvedHighlights,
+    branchColors: branchColorMap.size ? branchColorMap : undefined,
     tracks: svgTracks(),
     legend: legendGroups(),
-    support: { show: supportToggle.checked, min: Number(supportMin.value) }
+    support: { show: supportToggle.checked, dots: supportDotsToggle.checked, min: Number(supportMin.value) }
   });
   download('phylo-workbench_tree.svg', svg, 'image/svg+xml');
 }
@@ -1253,7 +1358,9 @@ function saveWorkspace() {
       collapsed: [...collapsedKeys],
       rectLengths: rectLengths.checked,
       alignTips: alignTips.checked,
+      colorBranches: colorBranchesToggle.checked,
       support: supportToggle.checked,
+      supportDots: supportDotsToggle.checked,
       minSupport: Number(supportMin.value),
       rotation: Number(rotation.value),
       sweep: Number(sweep.value),
@@ -1294,7 +1401,8 @@ function applyWorkspace(text) {
   modeUnrootedBtn.classList.toggle('active', layoutMode === 'unrooted');
   ladderSelect.value = v.order;
   rectLengths.checked = v.rectLengths; alignTips.checked = v.alignTips;
-  supportToggle.checked = v.support; supportMin.value = String(v.minSupport);
+  colorBranchesToggle.checked = v.colorBranches;
+  supportToggle.checked = v.support; supportDotsToggle.checked = v.supportDots; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
   Object.assign(circle, { x: 0, y: 0, scale: v.circleScale });
@@ -1388,11 +1496,12 @@ el('import').addEventListener('submit', async event => {
       focusStack = [];
       cladeHighlights = new Map();
       resolvedHighlights = [];
+      branchColorMap = new Map();
       geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
       collapsedKeys = new Set();
       clearSelection();
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
-      rectLengths.checked = true; alignTips.checked = false;
+      rectLengths.checked = true; alignTips.checked = false; colorBranchesToggle.checked = false;
       activeTracks = project.hasMetadata ? [variant] : [];
       pinnedVariants = [];
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
@@ -1426,7 +1535,9 @@ ladderSelect.onchange = rebuildLayout;
 rootingSelect.onchange = () => { focusStack = []; rebuildLayout(); };
 rectLengths.onchange = rebuildLayout;
 alignTips.onchange = () => { schedule(); };
+colorBranchesToggle.onchange = () => { rebuildBranchColors(); schedule(); };
 supportToggle.onchange = () => { syncMode(); };
+supportDotsToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
 for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };
 for (const input of [unrootedRotation, unrootedLengths]) input.oninput = () => { unrootedGeom = null; unrootedPath = null; schedule(); };
