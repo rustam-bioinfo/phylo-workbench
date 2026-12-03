@@ -24,12 +24,21 @@ export function parseState(text) {
     }
   }
   const trackRamp = ['viridis', 'blues', 'magma'].includes(raw.trackRamp) ? raw.trackRamp : 'viridis';
+  const highlights = [];
+  if (Array.isArray(raw.highlights)) {
+    for (const h of raw.highlights) {
+      if (!h || typeof h !== 'object' || typeof h.key !== 'string') continue;
+      const color = typeof h.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(h.color) ? h.color : '#fbbf24';
+      highlights.push({ key: h.key, color, label: str(h.label).slice(0, 60) });
+    }
+  }
   return {
     idColumn: str(raw.idColumn),
     variantColumn: str(raw.variantColumn),
     tracks: strs(raw.tracks),
     trackModes,
     trackRamp,
+    highlights,
     pinned: strs(raw.pinned).slice(0, 10),
     selectedVariant: str(raw.selectedVariant),
     view: {

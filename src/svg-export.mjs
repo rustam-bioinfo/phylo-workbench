@@ -60,8 +60,15 @@ function arcPath(cx, cy, r, a0, a1) {
   return `M${num(sx)} ${num(sy)}A${num(r)} ${num(r)} 0 ${large} 1 ${num(ex)} ${num(ey)}`;
 }
 
+function sectorPath(cx, cy, r, a0, a1) {
+  const sx = cx + r * Math.cos(a0), sy = cy + r * Math.sin(a0);
+  const ex = cx + r * Math.cos(a1), ey = cy + r * Math.sin(a1);
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return `M${num(cx)} ${num(cy)}L${num(sx)} ${num(sy)}A${num(r)} ${num(r)} 0 ${large} 1 ${num(ex)} ${num(ey)}Z`;
+}
+
 function rectSvg(o) {
-  const { layout, tracks, legend } = o;
+  const { layout, tracks, legend, highlights = [] } = o;
   const { nodes, tips, maxX, mode } = layout;
   const n = tips.length;
   const rowH = o.rowHeight ?? (n <= 150 ? 16 : n <= 600 ? 10 : 5);
@@ -82,6 +89,15 @@ function rectSvg(o) {
   const x = p => margin + (maxX ? p.x / maxX : 0) * treeW;
   const y = p => treeTop + (p.y + 0.5) * rowH;
   const parts = [];
+  for (const h of highlights) {
+    const top = treeTop + h.minY * rowH;
+    const bh = (h.maxY - h.minY + 1) * rowH;
+    parts.push(`<rect class="clade-highlight" x="${num(margin)}" y="${num(top)}" width="${num(treeW)}" height="${num(bh)}" fill="${esc(h.color)}" fill-opacity="0.22"/>`);
+    parts.push(`<rect x="${num(margin + treeW - 3)}" y="${num(top)}" width="3" height="${num(bh)}" fill="${esc(h.color)}"/>`);
+    if (h.label && bh >= 12) {
+      parts.push(`<text x="${num(margin + treeW - 6)}" y="${num(top + 11)}" text-anchor="end" font-size="10" font-weight="bold" fill="#17283b">${esc(shorten(h.label, 28))}</text>`);
+    }
+  }
   const d = [];
   for (const p of nodes) {
     if (p.parent) d.push(`M${num(x(p.parent))} ${num(y(p))}H${num(x(p))}`);
@@ -125,7 +141,7 @@ function rectSvg(o) {
 }
 
 function polarSvg(o) {
-  const { geometry: g, tracks, legend } = o;
+  const { geometry: g, tracks, legend, highlights = [] } = o;
   const n = g.tips.length;
   const labels = o.showLabels !== false && n <= 250;
   const R = 360, margin = 20, trackW = 6, trackGap = 2;
@@ -144,6 +160,14 @@ function polarSvg(o) {
   const radius = r => (g.outerRadius ? (r / g.outerRadius) * R : 0);
   const xy = (r, a) => `${num(cx + r * Math.cos(a))} ${num(cy + r * Math.sin(a))}`;
   const parts = [];
+  for (const h of highlights) {
+    const a0 = g.start + h.minY * g.step;
+    const a1 = g.start + (h.maxY + 1) * g.step;
+    if (a1 - a0 > 1e-9) {
+      parts.push(`<path class="clade-highlight" d="${sectorPath(cx, cy, R, a0, a1)}" fill="${esc(h.color)}" fill-opacity="0.18"/>`);
+      parts.push(`<path d="${arcPath(cx, cy, outer + 3, a0, a1)}" fill="none" stroke="${esc(h.color)}" stroke-width="3"/>`);
+    }
+  }
   const d = [];
   for (const p of g.points) {
     if (p.parent) d.push(`M${xy(radius(p.parent.radius), p.angle)}L${xy(radius(p.radius), p.angle)}`);
@@ -173,7 +197,7 @@ function polarSvg(o) {
 }
 
 function unrootedSvg(o) {
-  const { geometry: g, tracks, legend } = o;
+  const { geometry: g, tracks, legend, highlights = [] } = o;
   const n = g.tips.length;
   const labels = o.showLabels !== false && n <= 200;
   const R = 360, margin = 24;
@@ -187,6 +211,13 @@ function unrootedSvg(o) {
   const height = size + lg.height + margin;
   const cx = width / 2, cy = half;
   const parts = [];
+  for (const h of highlights) {
+    for (let i = h.minY; i <= h.maxY; i += 1) {
+      const t = g.tips[i];
+      if (!t) continue;
+      parts.push(`<circle class="clade-highlight" cx="${num(cx + t.x * scale)}" cy="${num(cy + t.y * scale)}" r="6" fill="${esc(h.color)}" fill-opacity="0.35"/>`);
+    }
+  }
   const d = [];
   for (const p of g.points) {
     if (p.parent) d.push(`M${num(cx + p.parent.x * scale)} ${num(cy + p.parent.y * scale)}L${num(cx + p.x * scale)} ${num(cy + p.y * scale)}`);

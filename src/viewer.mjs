@@ -4,7 +4,7 @@ import { circularGeometry } from './circular.mjs';
 import { unrootedGeometry } from './unrooted.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, rerootAtSplit, parseSupport, niceScaleBar } from './tree-ops.mjs';
-import { cladeKey, collapseLayout, focusLayout } from './clade-view.mjs';
+import { cladeKey, collapseLayout, focusLayout, resolveHighlights } from './clade-view.mjs';
 import { assignColors, analyzeNumericColumn, continuousColor, rampHexStops, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar, hitUnrooted } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
@@ -43,6 +43,7 @@ let project, viewLayout = null, geometry, circularPath = null, unrootedGeom = nu
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
+let cladeHighlights = new Map(), resolvedHighlights = [];
 let pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -402,6 +403,7 @@ function rootedTree() {
 function rebuildViewLayout() {
   if (!project) return;
   viewLayout = collapseLayout(project.layout, collapsedKeys);
+  resolvedHighlights = resolveHighlights(viewLayout, cladeHighlights);
   expandAllBtn.disabled = !collapsedKeys.size;
   geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null;
   rebuildTrackCache();
@@ -641,6 +643,22 @@ function draw() {
 
 function drawUnrooted(w, h) {
   const { geom, branchRadius, scale, cx, cy } = unrootedFrame(w, h);
+  const dotR = geom.tips.length > 1000 ? 2 : 3;
+  if (resolvedHighlights.length) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    for (const hl of resolvedHighlights) {
+      ctx.fillStyle = hl.color;
+      for (let i = hl.minY; i <= hl.maxY; i += 1) {
+        const t = geom.tips[i];
+        if (!t) continue;
+        ctx.beginPath();
+        ctx.arc(cx + t.x * scale, cy + t.y * scale, dotR + 4, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
   if (unrootedPath && branchRadius > 0) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -651,7 +669,6 @@ function drawUnrooted(w, h) {
     ctx.restore();
   }
   const primaryCol = activeTracks[0];
-  const dotR = geom.tips.length > 1000 ? 2 : 3;
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   const activeRow = activeId ? visibleRowForTip(activeId) : null;
 
@@ -707,6 +724,27 @@ function drawUnrooted(w, h) {
 function drawCircular(w, h) {
   const { geom, trackCount, ringGap, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  if (resolvedHighlights.length) {
+    ctx.save();
+    for (const hl of resolvedHighlights) {
+      const a0 = geom.start + hl.minY * geom.step;
+      const a1 = geom.start + (hl.maxY + 1) * geom.step;
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = hl.color;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, ring, a0, a1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = hl.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerRing + 10, a0, a1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   if (circularPath && branchRadius > 0) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -798,6 +836,27 @@ function drawRectangular(w, h) {
   const supportLabels = [];
   const first = Math.max(0, Math.floor(offset / stride));
   const last = Math.min(tips.length, Math.ceil((offset + h) / stride));
+  if (resolvedHighlights.length) {
+    ctx.save();
+    for (const hl of resolvedHighlights) {
+      const top = yOf(hl.minY) - stride / 2;
+      const bottom = yOf(hl.maxY) + stride / 2;
+      if (bottom < 0 || top > h) continue;
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = hl.color;
+      ctx.fillRect(0, top, gutter, bottom - top);
+      ctx.globalAlpha = 1;
+      ctx.fillRect(gutter - 3, top, 3, bottom - top);
+      if (hl.label && bottom - top >= 14) {
+        ctx.font = '600 11px system-ui';
+        ctx.fillStyle = '#17283b';
+        ctx.textAlign = 'right';
+        ctx.fillText(hl.label, gutter - 7, Math.max(13, top + 13));
+        ctx.textAlign = 'left';
+      }
+    }
+    ctx.restore();
+  }
   if (selection) {
     const top = yOf(selection.minY) - stride / 2, bottom = yOf(selection.maxY) + stride / 2;
     ctx.fillStyle = 'rgba(34, 123, 153, 0.12)';
@@ -1014,6 +1073,7 @@ function renderInspector(hit) {
     catch { button.textContent = 'Copy failed'; }
     setTimeout(() => { button.textContent = label; }, 1200);
   }));
+  const extra = [];
   if (!isTip) {
     const headers = project.hasMetadata ? [project.idColumn, ...project.metadata.columns] : ['id'];
     actions.append(
@@ -1021,28 +1081,62 @@ function renderInspector(hit) {
       actionButton('Download Newick', () => download(`clade_${ids.length}_tips.nwk`, `${cladeNewick(source)}\n`, 'text/plain'))
     );
     if (source.parent) {
+      const key = point.collapsedKey ?? cladeKey(project.layout, source);
       if (point.collapsedKey) {
         actions.append(actionButton('Expand clade', () => {
           collapsedKeys.delete(point.collapsedKey);
           rebuildViewLayout();
           updateStatusReport();
         }));
-      } else {
-        const key = cladeKey(project.layout, source);
-        if (key) {
-          actions.append(actionButton('Collapse clade', () => {
-            collapsedKeys.add(key);
-            rebuildViewLayout();
-            updateStatusReport();
+      } else if (key) {
+        actions.append(actionButton('Collapse clade', () => {
+          collapsedKeys.add(key);
+          rebuildViewLayout();
+          updateStatusReport();
+        }));
+      }
+      if (key) {
+        actions.append(actionButton('Focus clade', () => setFocus([...focusStack, key])));
+        const hlBox = document.createElement('div');
+        hlBox.className = 'selection-box';
+        const existing = cladeHighlights.get(key);
+        const hlTitle = document.createElement('p');
+        hlTitle.textContent = 'Clade highlight';
+        const hlRow = document.createElement('div');
+        hlRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const colorInput = document.createElement('input');
+        colorInput.type = 'color';
+        colorInput.value = existing?.color ?? '#fbbf24';
+        colorInput.style.cssText = 'width:32px;height:26px;padding:1px;border:1px solid #aebed0;border-radius:4px;';
+        const labelInput = document.createElement('input');
+        labelInput.type = 'text';
+        labelInput.placeholder = 'Optional label';
+        labelInput.value = existing?.label ?? '';
+        labelInput.style.cssText = 'flex:1;min-width:0;padding:3px 6px;border:1px solid #aebed0;border-radius:6px;';
+        hlRow.append(colorInput, labelInput);
+        const hlBtns = document.createElement('div');
+        hlBtns.className = 'btn-row';
+        hlBtns.append(actionButton(existing ? 'Update' : 'Highlight', () => {
+          cladeHighlights.set(key, { color: colorInput.value, label: labelInput.value.trim() });
+          resolvedHighlights = resolveHighlights(activeLayout(), cladeHighlights);
+          renderInspector(hit);
+          schedule();
+        }));
+        if (existing) {
+          hlBtns.append(actionButton('Remove', () => {
+            cladeHighlights.delete(key);
+            resolvedHighlights = resolveHighlights(activeLayout(), cladeHighlights);
+            renderInspector(hit);
+            schedule();
           }));
         }
+        hlBox.append(hlTitle, hlRow, hlBtns);
+        extra.push(hlBox);
       }
-      const focusKey = cladeKey(project.layout, source);
-      if (focusKey) actions.append(actionButton('Focus clade', () => setFocus([...focusStack, focusKey])));
     }
   }
   if (source.parent) actions.append(actionButton('Reroot here', () => rerootHere(source)));
-  inspector.replaceChildren(head, list, actions);
+  inspector.replaceChildren(head, list, actions, ...extra);
 }
 function inspect(hit) {
   const source = hit.point.source ?? hit.point;
@@ -1133,6 +1227,7 @@ function exportSvg() {
     geometry: polar() ? ensureGeometry() : unrooted() ? ensureUnrooted() : undefined,
     mode: layoutMode,
     alignTips: alignTips.checked,
+    highlights: resolvedHighlights,
     tracks: svgTracks(),
     legend: legendGroups(),
     support: { show: supportToggle.checked, min: Number(supportMin.value) }
@@ -1147,6 +1242,7 @@ function saveWorkspace() {
     tracks: activeTracks,
     trackModes: Object.fromEntries(trackModes),
     trackRamp,
+    highlights: [...cladeHighlights.entries()].map(([key, item]) => ({ key, color: item.color, label: item.label })),
     pinned: pinnedVariants,
     selectedVariant: selected,
     view: {
@@ -1180,6 +1276,7 @@ function applyWorkspace(text) {
     if (known.has(col) && (mode === 'categorical' || trackStats.get(col)?.isNumeric)) trackModes.set(col, mode);
   }
   trackRamp = s.trackRamp;
+  cladeHighlights = new Map(s.highlights.map(h => [h.key, { color: h.color, label: h.label }]));
   pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
   let rooting = v.rooting;
   rootSplit = v.rootSplit;
@@ -1289,6 +1386,8 @@ el('import').addEventListener('submit', async event => {
       project = importProject(treeText, tableText, id, variant);
       project.fullLayout = project.layout;
       focusStack = [];
+      cladeHighlights = new Map();
+      resolvedHighlights = [];
       geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
       collapsedKeys = new Set();
       clearSelection();

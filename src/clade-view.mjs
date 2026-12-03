@@ -32,6 +32,20 @@ export function focusLayout(layout, key, options = {}) {
   return point ? layoutTree(point.node, options) : null;
 }
 
+export function resolveHighlights(layout, highlights) {
+  if (!layout || !highlights) return [];
+  const entries = highlights instanceof Map ? [...highlights.entries()] : Object.entries(highlights);
+  const out = [];
+  for (const [key, item] of entries) {
+    if (!item || !item.color) continue;
+    let point = layout.tips.find(t => t.collapsedKey === key) ?? resolveClade(layout, key);
+    if (!point) continue;
+    out.push({ key, point, minY: point.minY, maxY: point.maxY, color: item.color, label: item.label ?? '' });
+  }
+  out.sort((a, b) => (b.maxY - b.minY) - (a.maxY - a.minY));
+  return out;
+}
+
 export function collapseLayout(layout, keys) {
   const rowById = new Map();
   const ambiguous = new Set();
