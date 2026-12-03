@@ -5,7 +5,7 @@ import { unrootedGeometry } from './unrooted.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, rerootAtSplit, parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { cladeKey, collapseLayout, focusLayout } from './clade-view.mjs';
-import { assignColors, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
+import { assignColors, analyzeNumericColumn, continuousColor, rampHexStops, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
 import { hitRect, hitPolar, hitUnrooted } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
 import { buildSvg } from './svg-export.mjs';
@@ -42,7 +42,8 @@ const circle = { x: 0, y: 0, scale: 1 };
 let project, viewLayout = null, geometry, circularPath = null, unrootedGeom = null, unrootedPath = null;
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
-let activeTracks = [], trackColors = new Map(), trackCache = [], pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
+let activeTracks = [], trackColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
+let pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
@@ -53,6 +54,15 @@ const visibleRowForTip = id => {
   if (!tip) return null;
   return viewLayout ? (viewLayout.visibleByTip.get(tip) ?? null) : tip;
 };
+
+function colorForCell(col, rawValue) {
+  if (rawValue == null || rawValue === '') return MISSING_COLOR;
+  if (trackModes.get(col) === 'continuous') {
+    const stats = trackStats.get(col);
+    if (stats) return continuousColor(rawValue, stats.min, stats.max, trackRamp);
+  }
+  return trackColors.get(col)?.get(rawValue) ?? MISSING_COLOR;
+}
 
 function setTab(name) {
   for (const btn of tabButtons) {
@@ -166,11 +176,18 @@ function renderAudit(annotations) {
 
 function buildTrackColors() {
   trackColors = new Map();
+  trackStats = new Map();
+  trackModes = new Map();
   if (!project) return;
   for (const col of project.metadata.columns) {
     const map = project.metadata.valuesByColumn.get(col);
     const sorted = [...map.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([v]) => v);
     trackColors.set(col, assignColors(sorted));
+    const values = [];
+    for (const row of project.metadata.byTip.values()) values.push(row[col]);
+    const stats = analyzeNumericColumn(values);
+    trackStats.set(col, stats);
+    trackModes.set(col, stats.isNumeric ? 'continuous' : 'categorical');
   }
 }
 
@@ -180,7 +197,6 @@ function rebuildTrackCache() {
   const rows = layout.tips;
   const byTip = project.metadata.byTip;
   trackCache = activeTracks.map(col => {
-    const colorMap = trackColors.get(col) ?? new Map();
     const runsByColor = new Map();
     let runColor = null, runStart = 0, runCount = 0;
     const flush = () => {
@@ -191,12 +207,7 @@ function rebuildTrackCache() {
     };
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
-      const color = row.collapsedKey
-        ? MISSING_COLOR
-        : (() => {
-          const val = byTip.get(row.node.name)?.[col];
-          return val ? (colorMap.get(val) ?? MISSING_COLOR) : MISSING_COLOR;
-        })();
+      const color = row.collapsedKey ? MISSING_COLOR : colorForCell(col, byTip.get(row.node.name)?.[col]);
       if (color === runColor) {
         runCount += 1;
       } else {
@@ -219,7 +230,29 @@ function renderTracks() {
     trackList.replaceChildren(empty);
     return;
   }
-  trackList.replaceChildren(...project.metadata.columns.map(col => {
+  const nodes = [];
+  const hasContinuous = activeTracks.some(col => trackModes.get(col) === 'continuous');
+  if (hasContinuous) {
+    const rampField = document.createElement('label');
+    rampField.className = 'field';
+    rampField.textContent = 'Continuous ramp';
+    const sel = document.createElement('select');
+    for (const [val, label] of [['viridis', 'Viridis'], ['blues', 'Blues'], ['magma', 'Magma']]) {
+      sel.append(new Option(label, val));
+    }
+    sel.value = trackRamp;
+    sel.onchange = () => {
+      trackRamp = sel.value;
+      rebuildTrackCache();
+      renderLegend();
+      schedule();
+    };
+    rampField.append(sel);
+    nodes.push(rampField);
+  }
+  for (const col of project.metadata.columns) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
     const label = document.createElement('label');
     label.className = 'track-item';
     const cb = document.createElement('input');
@@ -232,43 +265,86 @@ function renderTracks() {
         activeTracks = activeTracks.filter(c => c !== col);
       }
       rebuildTrackCache();
+      renderTracks();
       renderLegend();
       schedule();
     };
     label.append(cb, col);
-    return label;
-  }));
+    row.append(label);
+    if (trackStats.get(col)?.isNumeric) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isCont = trackModes.get(col) === 'continuous';
+      btn.textContent = isCont ? 'Num' : 'Cat';
+      btn.title = 'Toggle Continuous / Categorical scale';
+      btn.style.cssText = 'padding:1px 6px;font-size:11px;';
+      btn.onclick = () => {
+        trackModes.set(col, isCont ? 'categorical' : 'continuous');
+        rebuildTrackCache();
+        renderTracks();
+        renderLegend();
+        schedule();
+      };
+      row.append(btn);
+    }
+    nodes.push(row);
+  }
+  trackList.replaceChildren(...nodes);
 }
 
 function renderLegend() {
   pinColorMap = pinnedVariants.length ? assignColors(pinnedVariants) : null;
-  const items = [];
   if (pinnedVariants.length) {
-    for (const v of pinnedVariants) {
-      items.push([`Pinned: ${v}`, pinColorMap.get(v)]);
-    }
+    legendList.replaceChildren(...pinnedVariants.map(v => {
+      const row = document.createElement('div');
+      row.className = 'legend-item';
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = pinColorMap.get(v);
+      const label = document.createElement('span');
+      label.textContent = `Pinned: ${v}`;
+      row.append(sw, label);
+      return row;
+    }));
   } else if (activeTracks.length) {
     const primary = activeTracks[0];
-    const colorMap = trackColors.get(primary) ?? new Map();
-    let count = 0;
-    for (const [val, color] of colorMap) {
-      if (count >= 10) break;
-      items.push([`${primary}: ${val}`, color]);
-      count += 1;
+    if (trackModes.get(primary) === 'continuous') {
+      const stats = trackStats.get(primary);
+      const title = document.createElement('div');
+      title.textContent = primary;
+      title.style.fontWeight = '600';
+      const bar = document.createElement('div');
+      bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(trackRamp).join(',')});`;
+      const ticks = document.createElement('div');
+      ticks.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;color:#52677d;';
+      const minSpan = document.createElement('span');
+      minSpan.textContent = formatNumber(stats.min);
+      const maxSpan = document.createElement('span');
+      maxSpan.textContent = formatNumber(stats.max);
+      ticks.append(minSpan, maxSpan);
+      legendList.replaceChildren(title, bar, ticks);
+    } else {
+      const colorMap = trackColors.get(primary) ?? new Map();
+      const items = [];
+      let count = 0;
+      for (const [val, color] of colorMap) {
+        if (count >= 10) break;
+        items.push([`${primary}: ${val}`, color]);
+        count += 1;
+      }
+      legendList.replaceChildren(...items.map(([text, color]) => {
+        const row = document.createElement('div');
+        row.className = 'legend-item';
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = color;
+        const label = document.createElement('span');
+        label.textContent = text;
+        row.append(sw, label);
+        return row;
+      }));
     }
-  }
-  legendList.replaceChildren(...items.map(([text, color]) => {
-    const row = document.createElement('div');
-    row.className = 'legend-item';
-    const sw = document.createElement('span');
-    sw.className = 'swatch';
-    sw.style.background = color;
-    const label = document.createElement('span');
-    label.textContent = text;
-    row.append(sw, label);
-    return row;
-  }));
-  if (!items.length) {
+  } else {
     const empty = document.createElement('span');
     empty.className = 'muted';
     empty.textContent = 'No active tracks or pins.';
@@ -575,7 +651,6 @@ function drawUnrooted(w, h) {
     ctx.restore();
   }
   const primaryCol = activeTracks[0];
-  const primaryColors = primaryCol ? (trackColors.get(primaryCol) ?? new Map()) : null;
   const dotR = geom.tips.length > 1000 ? 2 : 3;
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   const activeRow = activeId ? visibleRowForTip(activeId) : null;
@@ -591,9 +666,8 @@ function drawUnrooted(w, h) {
       const pinColor = pinColorMap && variant ? pinColorMap.get(variant) : null;
       if (pinColor) color = pinColor;
       else if (hits.has(id)) color = '#b54a04';
-      else if (primaryColors) {
-        const val = project.metadata.byTip.get(id)?.[primaryCol];
-        color = val ? (primaryColors.get(val) ?? MISSING_COLOR) : MISSING_COLOR;
+      else if (primaryCol) {
+        color = colorForCell(primaryCol, project.metadata.byTip.get(id)?.[primaryCol]);
       } else if (!variant) {
         color = '#60738c';
       }
@@ -1016,11 +1090,23 @@ function legendGroups() {
     groups.push({ title: 'Pinned variants', items: pinnedVariants.map(v => ({ label: v, color: pinColorMap.get(v) })) });
   }
   for (const col of activeTracks) {
-    const entries = [...(trackColors.get(col) ?? new Map())];
-    const items = entries.slice(0, 10).map(([label, color]) => ({ label, color }));
-    if (entries.length > 10) items.push({ label: `${entries.length - 10} other values`, color: OTHER_COLOR });
-    items.push({ label: 'missing', color: MISSING_COLOR });
-    groups.push({ title: col, items });
+    if (trackModes.get(col) === 'continuous') {
+      const stats = trackStats.get(col);
+      groups.push({
+        title: col,
+        gradient: {
+          stops: rampHexStops(trackRamp),
+          minLabel: formatNumber(stats.min),
+          maxLabel: formatNumber(stats.max)
+        }
+      });
+    } else {
+      const entries = [...(trackColors.get(col) ?? new Map())];
+      const items = entries.slice(0, 10).map(([label, color]) => ({ label, color }));
+      if (entries.length > 10) items.push({ label: `${entries.length - 10} other values`, color: OTHER_COLOR });
+      items.push({ label: 'missing', color: MISSING_COLOR });
+      groups.push({ title: col, items });
+    }
   }
   return groups;
 }
@@ -1033,10 +1119,9 @@ function svgTracks() {
     });
   }
   for (const name of activeTracks) {
-    const colorMap = trackColors.get(name) ?? new Map();
     tracks.push({
       name,
-      colorOf: id => { const v = project.metadata.byTip.get(id)?.[name]; return v ? (colorMap.get(v) ?? MISSING_COLOR) : MISSING_COLOR; }
+      colorOf: id => colorForCell(name, project.metadata.byTip.get(id)?.[name])
     });
   }
   return tracks;
@@ -1060,6 +1145,8 @@ function saveWorkspace() {
     idColumn: project.idColumn,
     variantColumn: project.variantColumn,
     tracks: activeTracks,
+    trackModes: Object.fromEntries(trackModes),
+    trackRamp,
     pinned: pinnedVariants,
     selectedVariant: selected,
     view: {
@@ -1089,6 +1176,10 @@ function applyWorkspace(text) {
   const notes = [];
   const known = new Set(project.metadata.columns);
   activeTracks = s.tracks.filter(col => known.has(col));
+  for (const [col, mode] of Object.entries(s.trackModes)) {
+    if (known.has(col) && (mode === 'categorical' || trackStats.get(col)?.isNumeric)) trackModes.set(col, mode);
+  }
+  trackRamp = s.trackRamp;
   pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
   let rooting = v.rooting;
   rootSplit = v.rootSplit;

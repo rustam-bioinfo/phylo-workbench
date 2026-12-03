@@ -18,18 +18,30 @@ function runs(tips, colorOf) {
 
 function legendSvg(groups, x0, y0) {
   const parts = [];
-  let maxRows = 0;
+  let maxH = 0;
   groups.forEach((group, i) => {
     const gx = x0 + i * 210;
     parts.push(`<text x="${num(gx)}" y="${num(y0 + 10)}" font-size="11" font-weight="bold">${esc(shorten(group.title, 30))}</text>`);
-    group.items.forEach((item, j) => {
-      const y = y0 + 16 + j * 14;
-      parts.push(`<rect x="${num(gx)}" y="${num(y)}" width="10" height="10" fill="${esc(item.color)}"/>`);
-      parts.push(`<text x="${num(gx + 15)}" y="${num(y + 9)}" font-size="10">${esc(shorten(item.label))}</text>`);
-    });
-    maxRows = Math.max(maxRows, group.items.length);
+    if (group.gradient) {
+      const gid = `lg_${i}`;
+      const stops = group.gradient.stops.map((c, idx, arr) =>
+        `<stop offset="${num((idx / Math.max(1, arr.length - 1)) * 100)}%" stop-color="${esc(c)}"/>`
+      ).join('');
+      parts.push(`<defs><linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="0%">${stops}</linearGradient></defs>`);
+      parts.push(`<rect x="${num(gx)}" y="${num(y0 + 18)}" width="160" height="12" fill="url(#${gid})" stroke="#cbd5e1" stroke-width="0.5"/>`);
+      parts.push(`<text x="${num(gx)}" y="${num(y0 + 42)}" font-size="10">${esc(group.gradient.minLabel)}</text>`);
+      parts.push(`<text x="${num(gx + 160)}" y="${num(y0 + 42)}" font-size="10" text-anchor="end">${esc(group.gradient.maxLabel)}</text>`);
+      maxH = Math.max(maxH, 50);
+    } else {
+      group.items.forEach((item, j) => {
+        const y = y0 + 16 + j * 14;
+        parts.push(`<rect x="${num(gx)}" y="${num(y)}" width="10" height="10" fill="${esc(item.color)}"/>`);
+        parts.push(`<text x="${num(gx + 15)}" y="${num(y + 9)}" font-size="10">${esc(shorten(item.label))}</text>`);
+      });
+      maxH = Math.max(maxH, 16 + group.items.length * 14 + 8);
+    }
   });
-  return { parts, height: groups.length ? 16 + maxRows * 14 + 8 : 0, width: groups.length * 210 };
+  return { parts, height: groups.length ? maxH : 0, width: groups.length * 210 };
 }
 
 function scaleBar(parts, x, y, px, unit) {

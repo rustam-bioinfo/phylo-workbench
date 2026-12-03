@@ -17,10 +17,19 @@ export function parseState(text) {
   let rooting = ['input', 'midpoint', 'custom'].includes(view.rooting) ? view.rooting : (view.midpoint === true ? 'midpoint' : 'input');
   if (rooting === 'custom' && !rootSplit.length) rooting = 'input';
   const layout = ['rect', 'polar', 'unrooted'].includes(view.layout) ? view.layout : 'rect';
+  const trackModes = {};
+  if (raw.trackModes && typeof raw.trackModes === 'object') {
+    for (const [k, v] of Object.entries(raw.trackModes)) {
+      if (v === 'categorical' || v === 'continuous') trackModes[k] = v;
+    }
+  }
+  const trackRamp = ['viridis', 'blues', 'magma'].includes(raw.trackRamp) ? raw.trackRamp : 'viridis';
   return {
     idColumn: str(raw.idColumn),
     variantColumn: str(raw.variantColumn),
     tracks: strs(raw.tracks),
+    trackModes,
+    trackRamp,
     pinned: strs(raw.pinned).slice(0, 10),
     selectedVariant: str(raw.selectedVariant),
     view: {

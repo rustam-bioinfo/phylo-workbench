@@ -14,6 +14,32 @@ export const PALETTE = [
 export const MISSING_COLOR = '#d8e0ea';
 export const OTHER_COLOR = '#7a8a9e';
 
+export const RAMPS = {
+  viridis: [
+    [68, 1, 84],
+    [59, 82, 139],
+    [33, 145, 140],
+    [94, 201, 98],
+    [253, 231, 37]
+  ],
+  blues: [
+    [239, 243, 255],
+    [189, 215, 231],
+    [107, 174, 214],
+    [49, 130, 189],
+    [8, 81, 156]
+  ],
+  magma: [
+    [0, 0, 4],
+    [81, 18, 124],
+    [183, 55, 121],
+    [252, 137, 97],
+    [252, 253, 191]
+  ]
+};
+
+const toHex = ([r, g, b]) => `#${[r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+
 export function assignColors(values) {
   const colors = new Map();
   let index = 0;
@@ -23,4 +49,51 @@ export function assignColors(values) {
     index += 1;
   }
   return colors;
+}
+
+export function parseNumeric(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function analyzeNumericColumn(values) {
+  let nonEmpty = 0, numeric = 0, min = Infinity, max = -Infinity;
+  const distinct = new Set();
+  for (const raw of values) {
+    if (raw == null || String(raw).trim() === '') continue;
+    nonEmpty += 1;
+    const n = parseNumeric(raw);
+    if (n !== null) {
+      numeric += 1;
+      if (n < min) min = n;
+      if (n > max) max = n;
+      distinct.add(n);
+    }
+  }
+  const isNumeric = nonEmpty > 0 && distinct.size >= 2 && (numeric / nonEmpty) >= 0.8;
+  return { isNumeric, min: numeric ? min : 0, max: numeric ? max : 0, count: numeric };
+}
+
+export function continuousColor(value, min, max, rampName = 'viridis') {
+  const n = parseNumeric(value);
+  if (n === null) return MISSING_COLOR;
+  const stops = RAMPS[rampName] ?? RAMPS.viridis;
+  const t = max > min ? Math.max(0, Math.min(1, (n - min) / (max - min))) : 0.5;
+  const scaled = t * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(scaled));
+  const f = scaled - i;
+  const a = stops[i], b = stops[i + 1];
+  return toHex([
+    a[0] + (b[0] - a[0]) * f,
+    a[1] + (b[1] - a[1]) * f,
+    a[2] + (b[2] - a[2]) * f
+  ]);
+}
+
+export function rampHexStops(rampName = 'viridis') {
+  return (RAMPS[rampName] ?? RAMPS.viridis).map(toHex);
 }
