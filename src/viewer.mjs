@@ -912,7 +912,7 @@ function drawCircular(w, h) {
     ctx.beginPath(); ctx.fillStyle = '#772900'; ctx.arc(...xy(outerRing + 9, angle), 4, 0, 2 * Math.PI); ctx.fill();
   }
   ctx.font = '12px system-ui'; ctx.fillStyle = '#45596f';
-  ctx.fillText(geom.mode === 'phylogram' ? 'Input branch lengths' : 'Unit edges', 12, 16);
+  ctx.fillText(geom.mode === 'phylogram' ? 'Input branch lengths' : 'Cladogram', 12, 16);
   if (geom.mode === 'phylogram' && geom.outerRadius > 0) {
     drawScaleBar(14, h - 14, branchRadius / geom.outerRadius, geom.outerRadius);
   }
@@ -1419,10 +1419,12 @@ function applyWorkspace(text) {
   modePolarBtn.classList.toggle('active', layoutMode === 'polar');
   modeUnrootedBtn.classList.toggle('active', layoutMode === 'unrooted');
   ladderSelect.value = v.order;
-  rectLengths.checked = v.rectLengths; alignTips.checked = polarAlignTips.checked = v.alignTips;
+  const useLen = layoutMode === 'rect' ? v.rectLengths : v.useLengths;
+  rectLengths.checked = lengths.checked = unrootedLengths.checked = useLen;
+  alignTips.checked = polarAlignTips.checked = v.alignTips;
   colorBranchesToggle.checked = v.colorBranches;
   supportToggle.checked = v.support; supportDotsToggle.checked = v.supportDots; supportMin.value = String(v.minSupport);
-  rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
+  rotation.value = String(v.rotation); sweep.value = String(v.sweep);
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
   Object.assign(circle, { x: 0, y: 0, scale: v.circleScale });
   zoom.value = String(v.stride); widthZoom.value = String(v.width);
@@ -1520,7 +1522,8 @@ el('import').addEventListener('submit', async event => {
       collapsedKeys = new Set();
       clearSelection();
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
-      rectLengths.checked = true; alignTips.checked = polarAlignTips.checked = false; colorBranchesToggle.checked = false;
+      rectLengths.checked = lengths.checked = unrootedLengths.checked = true;
+      alignTips.checked = polarAlignTips.checked = false; colorBranchesToggle.checked = false;
       activeTracks = project.hasMetadata ? [variant] : [];
       pinnedVariants = [];
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
@@ -1550,17 +1553,23 @@ el('import').addEventListener('submit', async event => {
     el('report').textContent = `Import failed: ${error.message}${project ? ' (previous tree retained)' : ''}`;
   } finally { button.disabled = false; }
 });
+const setUseLengths = checked => {
+  rectLengths.checked = lengths.checked = unrootedLengths.checked = checked;
+  rebuildLayout();
+};
 ladderSelect.onchange = rebuildLayout;
 rootingSelect.onchange = () => { focusStack = []; rebuildLayout(); };
-rectLengths.onchange = rebuildLayout;
+rectLengths.onchange = () => setUseLengths(rectLengths.checked);
+lengths.oninput = () => setUseLengths(lengths.checked);
+unrootedLengths.oninput = () => setUseLengths(unrootedLengths.checked);
 alignTips.onchange = () => { polarAlignTips.checked = alignTips.checked; schedule(); };
 polarAlignTips.onchange = () => { alignTips.checked = polarAlignTips.checked; schedule(); };
 colorBranchesToggle.onchange = () => { rebuildBranchColors(); schedule(); };
 supportToggle.onchange = () => { syncMode(); };
 supportDotsToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
-for (const input of [rotation, sweep, lengths]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };
-for (const input of [unrootedRotation, unrootedLengths]) input.oninput = () => { unrootedGeom = null; unrootedPath = null; schedule(); };
+for (const input of [rotation, sweep]) input.oninput = () => { geometry = undefined; circularPath = null; schedule(); };
+unrootedRotation.oninput = () => { unrootedGeom = null; unrootedPath = null; schedule(); };
 widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
 el('search').oninput = updateCatalog;
