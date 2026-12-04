@@ -56,7 +56,10 @@ export function parseNumeric(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const n = Number(trimmed);
+  const normalized = /^[+-]?\d+,\d+(?:[eE][+-]?\d+)?$/.test(trimmed)
+    ? trimmed.replace(',', '.')
+    : trimmed;
+  const n = Number(normalized);
   return Number.isFinite(n) ? n : null;
 }
 
