@@ -18,7 +18,7 @@ const workbench = el('workbench'), dockToggle = el('dock-toggle');
 const modeRectBtn = el('mode-rect'), modePolarBtn = el('mode-polar'), modeUnrootedBtn = el('mode-unrooted');
 const ladderSelect = el('ladder'), rootingSelect = el('rooting'), expandAllBtn = el('btn-expand-all');
 const customRootOption = rootingSelect.querySelector('option[value="custom"]');
-const rectLengths = el('rect-lengths'), alignTips = el('align-tips');
+const rectLengths = el('rect-lengths'), alignTips = el('align-tips'), polarAlignTips = el('polar-align-tips');
 const colorBranchesToggle = el('color-branches');
 const supportToggle = el('support'), supportDotsToggle = el('support-dots'), supportMin = el('support-min'), supportMinWrap = el('support-min-wrap');
 const rectControls = el('rect-controls'), polarControls = el('polar-controls'), unrootedControls = el('unrooted-controls');
@@ -827,6 +827,25 @@ function drawCircular(w, h) {
     ctx.restore();
   }
 
+  if (alignTips.checked && ring > 4) {
+    ctx.save();
+    ctx.strokeStyle = '#c5d2df';
+    ctx.lineWidth = 0.7;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    const targetR = ring - 1;
+    for (const tip of geom.tips) {
+      const tr = radius(tip.radius);
+      if (tr < targetR - 2) {
+        const cos = Math.cos(tip.angle), sin = Math.sin(tip.angle);
+        ctx.moveTo(cx + tr * cos, cy + tr * sin);
+        ctx.lineTo(cx + targetR * cos, cy + targetR * sin);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
   for (const tip of geom.tips) {
     if (!tip.point.collapsedKey) continue;
     const r = radius(tip.radius);
@@ -1400,7 +1419,7 @@ function applyWorkspace(text) {
   modePolarBtn.classList.toggle('active', layoutMode === 'polar');
   modeUnrootedBtn.classList.toggle('active', layoutMode === 'unrooted');
   ladderSelect.value = v.order;
-  rectLengths.checked = v.rectLengths; alignTips.checked = v.alignTips;
+  rectLengths.checked = v.rectLengths; alignTips.checked = polarAlignTips.checked = v.alignTips;
   colorBranchesToggle.checked = v.colorBranches;
   supportToggle.checked = v.support; supportDotsToggle.checked = v.supportDots; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep); lengths.checked = v.useLengths;
@@ -1501,7 +1520,7 @@ el('import').addEventListener('submit', async event => {
       collapsedKeys = new Set();
       clearSelection();
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
-      rectLengths.checked = true; alignTips.checked = false; colorBranchesToggle.checked = false;
+      rectLengths.checked = true; alignTips.checked = polarAlignTips.checked = false; colorBranchesToggle.checked = false;
       activeTracks = project.hasMetadata ? [variant] : [];
       pinnedVariants = [];
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
@@ -1534,7 +1553,8 @@ el('import').addEventListener('submit', async event => {
 ladderSelect.onchange = rebuildLayout;
 rootingSelect.onchange = () => { focusStack = []; rebuildLayout(); };
 rectLengths.onchange = rebuildLayout;
-alignTips.onchange = () => { schedule(); };
+alignTips.onchange = () => { polarAlignTips.checked = alignTips.checked; schedule(); };
+polarAlignTips.onchange = () => { alignTips.checked = polarAlignTips.checked; schedule(); };
 colorBranchesToggle.onchange = () => { rebuildBranchColors(); schedule(); };
 supportToggle.onchange = () => { syncMode(); };
 supportDotsToggle.onchange = () => { syncMode(); };
