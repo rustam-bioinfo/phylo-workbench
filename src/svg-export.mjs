@@ -201,6 +201,16 @@ function polarSvg(o) {
   for (const [color, segs] of byColor) {
     parts.push(`<path d="${segs.join('')}" fill="none" stroke="${esc(color)}" stroke-width="0.8"/>`);
   }
+  if (o.alignTips) {
+    const leaders = [];
+    for (const t of g.tips) {
+      const tr = radius(t.radius);
+      if (tr < R - 2) leaders.push(`M${xy(tr, t.angle)}L${xy(R, t.angle)}`);
+    }
+    if (leaders.length) {
+      parts.push(`<path d="${leaders.join('')}" fill="none" stroke="#c5d2df" stroke-width="0.7" stroke-dasharray="2,3"/>`);
+    }
+  }
   tracks.forEach((track, t) => {
     const r = trackStart + t * (trackW + trackGap) + trackW / 2;
     for (const run of runs(o.layout.tips, track.colorOf)) {
