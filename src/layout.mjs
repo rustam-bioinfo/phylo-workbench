@@ -22,13 +22,29 @@ export function layoutTree(root, options = {}) {
   }
   const mode = useLengths && complete && positive ? 'phylogram' : 'cladogram';
   let maxX = 0;
-  for (const point of nodes) {
-    if (point.parent) {
-      const length = point.node.length < 0 ? 0 : point.node.length;
-      point.x = point.parent.x + (mode === 'phylogram' ? length : 1);
+  if (mode === 'phylogram') {
+    for (const point of nodes) {
+      if (point.parent) {
+        const length = point.node.length < 0 ? 0 : point.node.length;
+        point.x = point.parent.x + length;
+      }
+      if (!Number.isFinite(point.x)) throw new Error('Cumulative branch length overflow');
+      maxX = Math.max(maxX, point.x);
     }
-    if (!Number.isFinite(point.x)) throw new Error('Cumulative branch length overflow');
-    maxX = Math.max(maxX, point.x);
+  } else {
+    const heights = new Map();
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      const point = nodes[i];
+      if (!point.children.length) {
+        heights.set(point, 0);
+      } else {
+        let h = 0;
+        for (const child of point.children) h = Math.max(h, heights.get(child) + 1);
+        heights.set(point, h);
+      }
+    }
+    maxX = nodes.length ? heights.get(nodes[0]) : 0;
+    for (const point of nodes) point.x = maxX - heights.get(point);
   }
   for (let i = nodes.length; i > 0; i -= 1) {
     const point = nodes[i - 1];
