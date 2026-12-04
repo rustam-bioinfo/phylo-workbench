@@ -20,7 +20,7 @@ export function circularGeometry(layout, options = {}) {
     const { children } = point;
     const { radius } = points.get(point);
     if (radius > 0 && children.length > 1) {
-      arcs.push({ radius, start: points.get(children[0]).angle, end: points.get(children.at(-1)).angle });
+      arcs.push({ point, radius, start: points.get(children[0]).angle, end: points.get(children.at(-1)).angle });
     }
   }
   return { points: [...points.values()], tips: layout.tips.map(point => points.get(point)), arcs, outerRadius, start, step, mode: useLengths ? 'phylogram' : 'cladogram' };
