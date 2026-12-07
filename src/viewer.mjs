@@ -48,7 +48,7 @@ const unrooted = () => layoutMode === 'unrooted';
 const radial = () => polar() || unrooted();
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
-let project, viewLayout = null, geometry, circularPath = null, circularTrackPaths = null, unrootedGeom = null, unrootedPath = null;
+let project, viewLayout = null, geometry, circularPath = null, circularTrackSprite = null, unrootedGeom = null, unrootedPath = null;
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
 let activeTracks = [], trackColors = new Map(), customColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
@@ -242,7 +242,7 @@ function buildTrackColors() {
 }
 
 function rebuildTrackCache() {
-  circularTrackPaths = null;
+  circularTrackSprite = null;
   const layout = activeLayout();
   if (!project || !layout || !activeTracks.length) { trackCache = []; rebuildBranchColors(); return; }
   const rows = layout.tips;
@@ -276,23 +276,35 @@ function rebuildTrackCache() {
   rebuildBranchColors();
 }
 
-function ensureCircularTrackPaths(geom) {
-  if (circularTrackPaths) return circularTrackPaths;
-  circularTrackPaths = trackCache.map(track => {
-    const batches = [];
-    for (const [color, runs] of track.runsByColor) {
-      const path = new Path2D();
+function ensureCircularTrackSprite(geom, ring, trackCount, ringGap) {
+  const outer = ring + 4 + (trackCount - 1) * ringGap + 4;
+  if (circularTrackSprite && Math.abs(circularTrackSprite.ratio - (ringGap / Math.max(1, outer))) < 0.002) {
+    return circularTrackSprite;
+  }
+  const size = 2048;
+  const half = size / 2;
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const octx = off.getContext('2d');
+  const scale = (half - 16) / Math.max(1, outer);
+  octx.lineWidth = Math.max(1.5, 4.5 * scale);
+  for (let t = 0; t < trackCount; t += 1) {
+    const rTrack = (ring + 4 + t * ringGap) * scale;
+    for (const [color, runs] of trackCache[t].runsByColor) {
+      octx.strokeStyle = color;
+      octx.beginPath();
       for (const run of runs) {
         const a0 = geom.start + run.start * geom.step;
         const a1 = geom.start + (run.start + run.count) * geom.step;
-        path.moveTo(Math.cos(a0), Math.sin(a0));
-        path.arc(0, 0, 1, a0, a1);
+        octx.moveTo(half + rTrack * Math.cos(a0), half + rTrack * Math.sin(a0));
+        octx.arc(half, half, rTrack, a0, a1);
       }
-      batches.push({ color, path });
+      octx.stroke();
     }
-    return batches;
-  });
-  return circularTrackPaths;
+  }
+  circularTrackSprite = { canvas: off, scale, outer, ratio: ringGap / Math.max(1, outer), size };
+  return circularTrackSprite;
 }
 
 function renderTracks() {
@@ -562,7 +574,7 @@ function rebuildViewLayout() {
   resolvedHighlights = resolveHighlights(viewLayout, cladeHighlights);
   renderHighlightsList();
   expandAllBtn.disabled = !collapsedKeys.size;
-  geometry = undefined; circularPath = null; circularTrackPaths = null; unrootedGeom = null; unrootedPath = null;
+  geometry = undefined; circularPath = null; circularTrackSprite = null; unrootedGeom = null; unrootedPath = null;
   rebuildTrackCache();
   clearSelection();
   syncRows(rect.top);
@@ -641,7 +653,7 @@ expandAllBtn.onclick = () => {
 
 function ensureGeometry() {
   if (!geometry) {
-    circularTrackPaths = null;
+    circularTrackSprite = null;
     geometry = circularGeometry(activeLayout(), {
       rotation: Number(rotation.value),
       sweep: Number(sweep.value),
@@ -1009,20 +1021,11 @@ function drawCircular(w, h) {
   }
 
   if (trackCount) {
-    const trackPaths = ensureCircularTrackPaths(geom);
-    for (let t = 0; t < trackCount; t += 1) {
-      const rTrack = ring + 4 + t * ringGap;
-      if (rTrack <= 0) continue;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(rTrack, rTrack);
-      ctx.lineWidth = 4.5 / rTrack;
-      for (const batch of trackPaths[t]) {
-        ctx.strokeStyle = batch.color;
-        ctx.stroke(batch.path);
-      }
-      ctx.restore();
-    }
+    const sprite = ensureCircularTrackSprite(geom, ring, trackCount, ringGap);
+    const outer = ring + 4 + (trackCount - 1) * ringGap + 4;
+    const drawHalf = (sprite.size / 2) * (outer / sprite.outer) * (1 / sprite.scale) * sprite.scale;
+    const destHalf = (sprite.size / 2) / sprite.scale * (outer / sprite.outer);
+    ctx.drawImage(sprite.canvas, cx - destHalf, cy - destHalf, destHalf * 2, destHalf * 2);
   } else {
     ctx.beginPath(); ctx.strokeStyle = '#bdcbd9'; ctx.lineWidth = 2;
     ctx.arc(cx, cy, ring, geom.start, geom.start + geom.step * geom.tips.length); ctx.stroke();
@@ -1849,7 +1852,7 @@ el('import').addEventListener('submit', async event => {
       customColors = new Map();
       cladeInfoCache = new WeakMap();
       hideTooltip();
-      geometry = undefined; circularPath = null; circularTrackPaths = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
+      geometry = undefined; circularPath = null; circularTrackSprite = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
       collapsedKeys = new Set();
       clearSelection();
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
@@ -1901,7 +1904,7 @@ colorBranchesToggle.onchange = () => { rebuildBranchColors(); schedule(); };
 supportToggle.onchange = () => { syncMode(); };
 supportDotsToggle.onchange = () => { syncMode(); };
 supportMin.oninput = () => { schedule(); };
-for (const input of [rotation, sweep]) input.oninput = () => { geometry = undefined; circularPath = null; circularTrackPaths = null; schedule(); };
+for (const input of [rotation, sweep]) input.oninput = () => { geometry = undefined; circularPath = null; circularTrackSprite = null; schedule(); };
 unrootedRotation.oninput = () => { unrootedGeom = null; unrootedPath = null; schedule(); };
 widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
