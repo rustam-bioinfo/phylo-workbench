@@ -277,16 +277,20 @@ function rebuildTrackCache() {
 }
 
 function ensureCircularTrackSprite(geom, base, trackCount, ringGap) {
-  if (circularTrackSprite) return circularTrackSprite;
-  const outer = base + 4 + (trackCount - 1) * ringGap + 4;
-  const size = 2048;
-  const half = size / 2;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  if (circularTrackSprite && Math.abs(circularTrackSprite.base - base) < 2 && circularTrackSprite.dpr === dpr) {
+    return circularTrackSprite;
+  }
+  const outer = base + 4 + (trackCount - 1) * ringGap + 8;
+  const logicalSize = Math.ceil(outer * 2);
+  const pixelSize = Math.min(2048, Math.max(64, Math.ceil(logicalSize * dpr)));
+  const scale = pixelSize / logicalSize;
+  const half = pixelSize / 2;
   const off = document.createElement('canvas');
-  off.width = size;
-  off.height = size;
+  off.width = pixelSize;
+  off.height = pixelSize;
   const octx = off.getContext('2d');
-  const scale = (half - 16) / Math.max(1, outer);
-  octx.lineWidth = Math.max(1.5, 4.5 * scale);
+  octx.lineWidth = 4.5 * scale;
   for (let t = 0; t < trackCount; t += 1) {
     const rTrack = (base + 4 + t * ringGap) * scale;
     for (const [color, runs] of trackCache[t].runsByColor) {
@@ -301,8 +305,59 @@ function ensureCircularTrackSprite(geom, base, trackCount, ringGap) {
       octx.stroke();
     }
   }
-  circularTrackSprite = { canvas: off, scale, base, size };
+  circularTrackSprite = { canvas: off, logicalHalf: logicalSize / 2, base, dpr };
   return circularTrackSprite;
+}
+
+function drawCircularTracksCulled(geom, ring, trackCount, ringGap, cx, cy, w, h) {
+  const n = geom.tips.length;
+  if (!n) return;
+  const blockSize = 64;
+  const rOuter = ring + 4 + (trackCount - 1) * ringGap;
+  const visibleBlocks = [];
+  for (let b0 = 0; b0 < n; b0 += blockSize) {
+    const b1 = Math.min(n, b0 + blockSize);
+    const a0 = geom.start + b0 * geom.step;
+    const a1 = geom.start + b1 * geom.step;
+    const am = (a0 + a1) * 0.5;
+    const halfSpan = Math.min(Math.PI * 0.5, (a1 - a0) * 0.5);
+    const rBound = 2 * rOuter * Math.sin(halfSpan) + trackCount * ringGap + 16;
+    const bx = cx + rOuter * Math.cos(am);
+    const by = cy + rOuter * Math.sin(am);
+    if (bx + rBound < 0 || bx - rBound > w || by + rBound < 0 || by - rBound > h) continue;
+    visibleBlocks.push([b0, b1]);
+  }
+  if (!visibleBlocks.length) return;
+  ctx.lineWidth = 4.5;
+  for (let t = 0; t < trackCount; t += 1) {
+    const rTrack = ring + 4 + t * ringGap;
+    const colors = trackCache[t].colors;
+    const runsByColor = new Map();
+    for (const [b0, b1] of visibleBlocks) {
+      let runStart = b0, runColor = colors[b0];
+      for (let i = b0 + 1; i <= b1; i += 1) {
+        const c = i < b1 ? colors[i] : null;
+        if (c !== runColor) {
+          let list = runsByColor.get(runColor);
+          if (!list) { list = []; runsByColor.set(runColor, list); }
+          list.push(runStart, i);
+          runStart = i;
+          runColor = c;
+        }
+      }
+    }
+    for (const [color, pairs] of runsByColor) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let k = 0; k < pairs.length; k += 2) {
+        const a0 = geom.start + pairs[k] * geom.step;
+        const a1 = geom.start + pairs[k + 1] * geom.step;
+        ctx.moveTo(cx + rTrack * Math.cos(a0), cy + rTrack * Math.sin(a0));
+        ctx.arc(cx, cy, rTrack, a0, a1);
+      }
+      ctx.stroke();
+    }
+  }
 }
 
 function renderTracks() {
@@ -1019,9 +1074,13 @@ function drawCircular(w, h) {
   }
 
   if (trackCount) {
-    const sprite = ensureCircularTrackSprite(geom, base, trackCount, ringGap);
-    const destHalf = (sprite.size / 2) / sprite.scale * (ring / Math.max(1, sprite.base));
-    ctx.drawImage(sprite.canvas, cx - destHalf, cy - destHalf, destHalf * 2, destHalf * 2);
+    if (circle.scale > 1.5) {
+      drawCircularTracksCulled(geom, ring, trackCount, ringGap, cx, cy, w, h);
+    } else {
+      const sprite = ensureCircularTrackSprite(geom, base, trackCount, ringGap);
+      const destHalf = sprite.logicalHalf * (ring / Math.max(1, sprite.base));
+      ctx.drawImage(sprite.canvas, cx - destHalf, cy - destHalf, destHalf * 2, destHalf * 2);
+    }
   } else {
     ctx.beginPath(); ctx.strokeStyle = '#bdcbd9'; ctx.lineWidth = 2;
     ctx.arc(cx, cy, ring, geom.start, geom.start + geom.step * geom.tips.length); ctx.stroke();
