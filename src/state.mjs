@@ -1,3 +1,5 @@
+import { sanitizeCustomColors } from './annotations-ui.mjs';
+
 export const STATE_VERSION = 1;
 
 export function serializeState(state) {
@@ -38,6 +40,7 @@ export function parseState(text) {
     tracks: strs(raw.tracks),
     trackModes,
     trackRamp,
+    customColors: sanitizeCustomColors(raw.customColors),
     highlights,
     pinned: strs(raw.pinned).slice(0, 10),
     selectedVariant: str(raw.selectedVariant),
