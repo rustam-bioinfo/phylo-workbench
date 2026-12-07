@@ -247,6 +247,7 @@ function rebuildTrackCache() {
   const rows = layout.tips;
   const byTip = project.metadata.byTip;
   trackCache = activeTracks.map(col => {
+    const colors = new Array(rows.length);
     const runsByColor = new Map();
     let runColor = null, runStart = 0, runCount = 0;
     const flush = () => {
@@ -258,6 +259,7 @@ function rebuildTrackCache() {
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
       const color = row.collapsedKey ? MISSING_COLOR : colorForCell(col, byTip.get(row.node.name)?.[col]);
+      colors[i] = color;
       if (color === runColor) {
         runCount += 1;
       } else {
@@ -268,7 +270,7 @@ function rebuildTrackCache() {
       }
     }
     flush();
-    return { col, runsByColor };
+    return { col, colors, runsByColor };
   });
   rebuildBranchColors();
 }
@@ -1227,17 +1229,19 @@ function drawRectangular(w, h) {
   const stripsTotal = trackCache.length * (trackStripW + trackGap);
   const textX = gutter + 22 + stripsTotal;
   const showLabels = tipLabelMode !== LABEL_NONE && stride >= labelSize + 2;
-  if (trackCache.length) {
+  if (trackCache.length && first < last) {
     const cellPad = stride >= 3 ? 1 : 0;
     for (let t = 0; t < trackCache.length; t += 1) {
       const tx = gutter + 21 + t * (trackStripW + trackGap);
-      for (const [color, runs] of trackCache[t].runsByColor) {
-        ctx.fillStyle = color;
-        for (const run of runs) {
-          const end = run.start + run.count;
-          if (end <= first || run.start >= last) continue;
-          const s = Math.max(run.start, first), e = Math.min(end, last);
-          ctx.fillRect(tx, s * stride - offset, trackStripW, Math.max(1, (e - s) * stride - cellPad));
+      const colors = trackCache[t].colors;
+      let runStart = first, runColor = colors[first];
+      for (let i = first + 1; i <= last; i += 1) {
+        const c = i < last ? colors[i] : null;
+        if (c !== runColor) {
+          ctx.fillStyle = runColor;
+          ctx.fillRect(tx, runStart * stride - offset, trackStripW, Math.max(1, (i - runStart) * stride - cellPad));
+          runStart = i;
+          runColor = c;
         }
       }
     }

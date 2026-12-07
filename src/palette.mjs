@@ -85,7 +85,8 @@ export function continuousColor(value, min, max, rampName = 'viridis') {
   const n = parseNumeric(value);
   if (n === null) return MISSING_COLOR;
   const stops = RAMPS[rampName] ?? RAMPS.viridis;
-  const t = max > min ? Math.max(0, Math.min(1, (n - min) / (max - min))) : 0.5;
+  const rawT = max > min ? Math.max(0, Math.min(1, (n - min) / (max - min))) : 0.5;
+  const t = Math.round(rawT * 63) / 63;
   const scaled = t * (stops.length - 1);
   const i = Math.min(stops.length - 2, Math.floor(scaled));
   const f = scaled - i;
