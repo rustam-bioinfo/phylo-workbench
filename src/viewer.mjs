@@ -276,11 +276,9 @@ function rebuildTrackCache() {
   rebuildBranchColors();
 }
 
-function ensureCircularTrackSprite(geom, ring, trackCount, ringGap) {
-  const outer = ring + 4 + (trackCount - 1) * ringGap + 4;
-  if (circularTrackSprite && Math.abs(circularTrackSprite.ratio - (ringGap / Math.max(1, outer))) < 0.002) {
-    return circularTrackSprite;
-  }
+function ensureCircularTrackSprite(geom, base, trackCount, ringGap) {
+  if (circularTrackSprite) return circularTrackSprite;
+  const outer = base + 4 + (trackCount - 1) * ringGap + 4;
   const size = 2048;
   const half = size / 2;
   const off = document.createElement('canvas');
@@ -290,7 +288,7 @@ function ensureCircularTrackSprite(geom, ring, trackCount, ringGap) {
   const scale = (half - 16) / Math.max(1, outer);
   octx.lineWidth = Math.max(1.5, 4.5 * scale);
   for (let t = 0; t < trackCount; t += 1) {
-    const rTrack = (ring + 4 + t * ringGap) * scale;
+    const rTrack = (base + 4 + t * ringGap) * scale;
     for (const [color, runs] of trackCache[t].runsByColor) {
       octx.strokeStyle = color;
       octx.beginPath();
@@ -303,7 +301,7 @@ function ensureCircularTrackSprite(geom, ring, trackCount, ringGap) {
       octx.stroke();
     }
   }
-  circularTrackSprite = { canvas: off, scale, outer, ratio: ringGap / Math.max(1, outer), size };
+  circularTrackSprite = { canvas: off, scale, base, size };
   return circularTrackSprite;
 }
 
@@ -749,7 +747,7 @@ function circularFrame(w, h) {
   const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
   const radius = r => geom.outerRadius ? r / geom.outerRadius * branchRadius : 0;
   const outerRing = ring + (trackCount ? 4 + trackCount * ringGap : 2);
-  return { geom, trackCount, ringGap, ring, branchRadius, cx, cy, radius, outerRing };
+  return { geom, trackCount, ringGap, base, ring, branchRadius, cx, cy, radius, outerRing };
 }
 function unrootedFrame(w, h) {
   const geom = ensureUnrooted();
@@ -913,7 +911,7 @@ function drawUnrooted(w, h) {
 }
 
 function drawCircular(w, h) {
-  const { geom, trackCount, ringGap, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
+  const { geom, trackCount, ringGap, base, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   if (resolvedHighlights.length) {
     ctx.save();
@@ -1021,10 +1019,8 @@ function drawCircular(w, h) {
   }
 
   if (trackCount) {
-    const sprite = ensureCircularTrackSprite(geom, ring, trackCount, ringGap);
-    const outer = ring + 4 + (trackCount - 1) * ringGap + 4;
-    const drawHalf = (sprite.size / 2) * (outer / sprite.outer) * (1 / sprite.scale) * sprite.scale;
-    const destHalf = (sprite.size / 2) / sprite.scale * (outer / sprite.outer);
+    const sprite = ensureCircularTrackSprite(geom, base, trackCount, ringGap);
+    const destHalf = (sprite.size / 2) / sprite.scale * (ring / Math.max(1, sprite.base));
     ctx.drawImage(sprite.canvas, cx - destHalf, cy - destHalf, destHalf * 2, destHalf * 2);
   } else {
     ctx.beginPath(); ctx.strokeStyle = '#bdcbd9'; ctx.lineWidth = 2;
