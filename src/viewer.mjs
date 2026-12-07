@@ -11,6 +11,10 @@ import { hitRect, hitPolar, hitUnrooted } from './hit-test.mjs';
 import { cladeTipIds, cladeTsv, cladeNewick } from './export.mjs';
 import { buildSvg } from './svg-export.mjs';
 import { serializeState, parseState } from './state.mjs';
+import {
+  LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode, tipLabelText, labelModeTitle,
+  tooltipLines, radialLabelPlacement, labelsFit, headerHeight, trackHeaderSpecs, tipTitleLeft, ringIndexAt
+} from './labels.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -31,6 +35,8 @@ const pinButton = el('btn-pin'), clearPinsButton = el('btn-clear-pins');
 const trackList = el('track-list'), legendList = el('legend-list');
 const tipSearch = el('tip-search'), tipStatus = el('tip-status'), tipResults = el('tip-results');
 const inspector = el('inspector'), trackHead = el('track-head'), auditBtn = el('audit-btn');
+const trackHeadTree = el('th-tree'), trackHeadTip = el('th-tip'), trackHeadCols = el('th-cols');
+const tipLabelSelect = el('tip-label'), labelSizeInput = el('label-size'), tooltipEl = el('tooltip');
 const focusBanner = el('focus-banner'), focusLabel = el('focus-label'), focusBack = el('focus-back'), focusFull = el('focus-full');
 const tabButtons = [...document.querySelectorAll('.dock-tabs [role="tab"]')];
 const tabPanels = [...document.querySelectorAll('.tab-panel')];
@@ -48,6 +54,8 @@ let activeTracks = [], trackColors = new Map(), trackStats = new Map(), trackMod
 let cladeHighlights = new Map(), resolvedHighlights = [], branchColorMap = new Map();
 let pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
+let tipLabelMode = LABEL_ID_VARIANT, labelSize = 12, headKey = '';
+let hoverFrame = 0, hoverPos = null, hoverKey = null, cladeInfoCache = new WeakMap();
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const formatNumber = n => String(Number(n.toPrecision(6)));
 const activeLayout = () => viewLayout ?? project?.layout ?? null;
@@ -57,6 +65,27 @@ const visibleRowForTip = id => {
   if (!tip) return null;
   return viewLayout ? (viewLayout.visibleByTip.get(tip) ?? null) : tip;
 };
+
+function collapsedLabel(p) {
+  return p.node.name ? `${p.node.name} [${p.tipCount} tips]` : `Collapsed clade [${p.tipCount} tips]`;
+}
+function tipLabel(p) {
+  if (tipLabelMode === LABEL_NONE) return '';
+  const id = p.node.name;
+  return tipLabelText(tipLabelMode, id, project.metadata.byTip.get(id), variantsByTip.get(id));
+}
+function renderLabelOptions() {
+  const cols = project?.metadata.columns ?? [];
+  tipLabelSelect.replaceChildren(
+    new Option('Tip ID \u00b7 Variant', LABEL_ID_VARIANT),
+    new Option('Tip ID', LABEL_ID),
+    new Option('No labels', LABEL_NONE),
+    ...cols.map(col => new Option(`Column: ${col}`, labelModeForColumn(col)))
+  );
+  tipLabelMode = normalizeLabelMode(tipLabelMode, cols);
+  tipLabelSelect.value = tipLabelMode;
+  headKey = '';
+}
 
 function colorForCell(col, rawValue) {
   if (rawValue == null || rawValue === '') return MISSING_COLOR;
@@ -109,6 +138,7 @@ function setMode(next) {
   modePolarBtn.classList.toggle('active', layoutMode === 'polar');
   modeUnrootedBtn.classList.toggle('active', layoutMode === 'unrooted');
   drag = undefined;
+  hideTooltip();
   syncMode();
   if (rect.fit && !radial()) fitRect();
 }
@@ -591,7 +621,9 @@ function rectFrame(w) {
 function circularFrame(w, h) {
   const geom = ensureGeometry();
   const trackCount = activeTracks.length, ringGap = 7;
-  const base = Math.max(12, Math.min(w, h) / 2 - 22 - trackCount * ringGap);
+  const labelReserve = tipLabelMode !== LABEL_NONE && labelsFit(Math.min(w, h) * 0.35, geom.step, labelSize)
+    ? Math.min(Math.min(w, h) * 0.22, 110) : 0;
+  const base = Math.max(12, Math.min(w, h) / 2 - 22 - trackCount * ringGap - labelReserve);
   const ring = base * circle.scale, branchRadius = (base - 10) * circle.scale;
   const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
   const radius = r => geom.outerRadius ? r / geom.outerRadius * branchRadius : 0;
@@ -911,13 +943,56 @@ function drawCircular(w, h) {
     const { angle } = geom.tips[activeRow.y];
     ctx.beginPath(); ctx.fillStyle = '#772900'; ctx.arc(...xy(outerRing + 9, angle), 4, 0, 2 * Math.PI); ctx.fill();
   }
+  const labelRadius = outerRing + 18;
+  if (tipLabelMode !== LABEL_NONE && labelsFit(labelRadius, geom.step, labelSize)) {
+    ctx.save();
+    ctx.font = `${labelSize}px system-ui`;
+    ctx.fillStyle = '#17283d';
+    ctx.textBaseline = 'middle';
+    for (const tip of geom.tips) {
+      const px = cx + labelRadius * Math.cos(tip.angle), py = cy + labelRadius * Math.sin(tip.angle);
+      if (px < -240 || px > w + 240 || py < -240 || py > h + 240) continue;
+      const text = tip.point.collapsedKey ? collapsedLabel(tip.point) : tipLabel(tip.point);
+      if (!text) continue;
+      const place = radialLabelPlacement(tip.angle);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(place.rotation);
+      ctx.textAlign = place.align;
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
   ctx.font = '12px system-ui'; ctx.fillStyle = '#45596f';
   ctx.fillText(geom.mode === 'phylogram' ? 'Input branch lengths' : 'Cladogram', 12, 16);
   if (geom.mode === 'phylogram' && geom.outerRadius > 0) {
     drawScaleBar(14, h - 14, branchRadius / geom.outerRadius, geom.outerRadius);
   }
 }
+
+function renderTrackHeaders(w) {
+  const gutter = Math.floor(w * .62);
+  const key = [w, tipLabelMode, activeTracks.join('\u0001')].join('|');
+  if (key === headKey) return;
+  headKey = key;
+  trackHead.style.height = `${headerHeight(activeTracks)}px`;
+  trackHeadTree.style.left = '14px';
+  trackHeadTip.style.left = `${tipTitleLeft(gutter, activeTracks.length)}px`;
+  trackHeadTip.textContent = labelModeTitle(tipLabelMode);
+  trackHeadCols.replaceChildren(...trackHeaderSpecs(activeTracks, gutter).map(spec => {
+    const span = document.createElement('span');
+    span.className = 'th-col';
+    span.textContent = spec.col;
+    span.title = spec.col;
+    span.style.left = `${spec.left}px`;
+    span.style.width = `${spec.width}px`;
+    return span;
+  }));
+}
+
 function drawRectangular(w, h) {
+  renderTrackHeaders(w);
   const { nodes, tips, maxX, mode: layoutMode } = activeLayout();
   const f = rectFrame(w);
   const { gutter, offset, stride, spanX, xOf: x, yOf } = f;
@@ -1047,12 +1122,13 @@ function drawRectangular(w, h) {
     drawScaleBar(14, h - 14, spanX / maxX, maxX);
   }
   ctx.restore();
-  ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
+  ctx.font = `${labelSize}px system-ui`; ctx.textBaseline = 'middle';
   const activeId = focusedTip || (cursor >= 0 ? matches[cursor] : '');
   const activeRow = activeId ? visibleRowForTip(activeId) : null;
   const trackStripW = 10, trackGap = 2;
   const stripsTotal = trackCache.length * (trackStripW + trackGap);
   const textX = gutter + 22 + stripsTotal;
+  const showLabels = tipLabelMode !== LABEL_NONE && stride >= labelSize + 2;
   if (trackCache.length) {
     const cellPad = stride >= 3 ? 1 : 0;
     for (let t = 0; t < trackCache.length; t += 1) {
@@ -1075,9 +1151,8 @@ function drawRectangular(w, h) {
       ctx.fillStyle = active ? '#772900' : '#47688a';
       const markerHeight = Math.max(2, Math.min(8, stride));
       ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : 8, markerHeight);
-      if (stride >= 14) {
-        const label = p.node.name ? `${p.node.name} [${p.tipCount} tips]` : `Collapsed clade [${p.tipCount} tips]`;
-        ctx.fillStyle = '#17283d'; ctx.fillText(label, textX, py);
+      if (showLabels) {
+        ctx.fillStyle = '#17283d'; ctx.fillText(collapsedLabel(p), textX, py);
       }
       continue;
     }
@@ -1089,7 +1164,7 @@ function drawRectangular(w, h) {
     ctx.fillStyle = active ? '#772900' : pinColor ? pinColor : hits.has(id) ? '#b54a04' : variant ? '#287687' : '#a9b5c5';
     const markerHeight = (hit || active) ? Math.max(2, Math.min(8, stride)) : Math.min(8, stride);
     ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : hit ? 10 : 5, markerHeight);
-    if (stride >= 14) { ctx.fillStyle = '#17283d'; ctx.fillText(`${id}${variant ? ' · ' + variant : ''}`, textX, py); }
+    if (showLabels) { ctx.fillStyle = '#17283d'; ctx.fillText(tipLabel(p), textX, py); }
   }
   ctx.textBaseline = 'alphabetic';
 }
@@ -1120,6 +1195,7 @@ scroll.addEventListener('wheel', event => {
 }, { passive: false });
 scroll.addEventListener('pointerdown', event => {
   downAt = { x: event.clientX, y: event.clientY };
+  hideTooltip();
   if (!project || event.pointerType !== 'mouse' || event.button !== 0 || event.target !== el('spacer') && event.offsetX >= scroll.clientWidth) return;
   drag = { id: event.pointerId, x: event.clientX, y: event.clientY, radial: radial(), left: radial() ? circle.x : rect.x, top: radial() ? circle.y : scroll.scrollTop };
   scroll.setPointerCapture(event.pointerId);
@@ -1132,8 +1208,127 @@ scroll.addEventListener('pointermove', event => {
   schedule();
 });
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) scroll.addEventListener(name, () => { drag = undefined; });
-scroll.addEventListener('scroll', () => { if (!radial()) rect.top = scroll.scrollTop; schedule(); }, { passive: true });
+scroll.addEventListener('scroll', () => { if (!radial()) rect.top = scroll.scrollTop; hideTooltip(); schedule(); }, { passive: true });
+scroll.addEventListener('wheel', () => hideTooltip(), { passive: true });
 new ResizeObserver(() => { if (rect.fit && !radial()) fitRect(); schedule(); }).observe(scroll);
+
+function hitAt(x, y) {
+  if (!project) return null;
+  if (polar()) {
+    const f = circularFrame(scroll.clientWidth, scroll.clientHeight);
+    return hitPolar(f.geom, { cx: f.cx, cy: f.cy, radius: f.radius, ring: f.ring, outer: f.outerRing + 10 }, x, y);
+  }
+  if (unrooted()) {
+    const f = unrootedFrame(scroll.clientWidth, scroll.clientHeight);
+    return hitUnrooted(f.geom, { cx: f.cx, cy: f.cy, scale: f.scale }, x, y);
+  }
+  return hitRect(activeLayout(), rectFrame(scroll.clientWidth), x, y);
+}
+
+function cladeInfo(source) {
+  let info = cladeInfoCache.get(source);
+  if (info) return info;
+  const ids = cladeTipIds(source);
+  const counts = new Map();
+  for (const id of ids) {
+    const v = variantsByTip.get(id);
+    if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([v, n]) => `${v} (${n})`);
+  info = { count: ids.length, top };
+  cladeInfoCache.set(source, info);
+  return info;
+}
+
+function hideTooltip() {
+  hoverKey = null;
+  tooltipEl.hidden = true;
+  scroll.style.cursor = '';
+}
+
+function tooltipContent(hit, ringIndex) {
+  const point = hit.point;
+  const source = point.source ?? point;
+  if (!source.children.length && !point.collapsedKey) {
+    const id = source.node.name;
+    const content = tooltipLines({
+      id,
+      row: project.metadata.byTip.get(id),
+      columns: activeTracks,
+      variant: variantsByTip.get(id) ?? '',
+      variantColumn: project.variantColumn,
+      hasMetadata: project.hasMetadata
+    });
+    if (ringIndex >= 0) {
+      const marked = activeTracks[ringIndex];
+      content.lines = content.lines.map(([k, v]) => (k === marked ? [`\u25b8 ${k}`, v] : [k, v]));
+    }
+    return content;
+  }
+  const info = cladeInfo(source);
+  const lines = [];
+  if (source.node.name) lines.push(['Label', source.node.name]);
+  if (project.hasMetadata && info.top.length) lines.push([project.variantColumn, info.top.join(', ')]);
+  return { title: `${point.collapsedKey ? 'Collapsed clade' : 'Clade'} \u00b7 ${info.count} tips`, lines };
+}
+
+function showTooltip(content, x, y) {
+  const title = document.createElement('div');
+  title.className = 'tt-title';
+  title.textContent = content.title;
+  const rows = content.lines.map(([key, value]) => {
+    const row = document.createElement('div');
+    row.className = 'tt-row';
+    const k = document.createElement('span');
+    k.className = 'tt-key';
+    k.textContent = key;
+    const v = document.createElement('span');
+    v.textContent = value;
+    row.append(k, v);
+    return row;
+  });
+  tooltipEl.replaceChildren(title, ...rows);
+  tooltipEl.hidden = false;
+}
+
+function placeTooltip(x, y) {
+  const vw = scroll.clientWidth, vh = scroll.clientHeight;
+  const tw = tooltipEl.offsetWidth, th = tooltipEl.offsetHeight;
+  let left = x + 14, top = y + 14;
+  if (left + tw > vw - 4) left = Math.max(4, x - tw - 14);
+  if (top + th > vh - 4) top = Math.max(4, y - th - 14);
+  tooltipEl.style.left = `${left}px`;
+  tooltipEl.style.top = `${top}px`;
+}
+
+function updateHover() {
+  hoverFrame = 0;
+  if (!hoverPos || !project || drag) { hideTooltip(); return; }
+  const bounds = scroll.getBoundingClientRect();
+  const x = hoverPos.x - bounds.left, y = hoverPos.y - bounds.top;
+  if (x < 0 || y < 0 || x >= scroll.clientWidth || y >= scroll.clientHeight) { hideTooltip(); return; }
+  const hit = hitAt(x, y);
+  if (!hit) { hideTooltip(); return; }
+  let ringIndex = -1;
+  if (polar()) {
+    const f = circularFrame(scroll.clientWidth, scroll.clientHeight);
+    ringIndex = ringIndexAt(Math.hypot(x - f.cx, y - f.cy), f.ring, f.trackCount, f.ringGap);
+  }
+  const key = `${ringIndex}`;
+  if (hoverKey?.point !== hit.point || hoverKey.ring !== key) {
+    showTooltip(tooltipContent(hit, ringIndex), x, y);
+    hoverKey = { point: hit.point, ring: key };
+  }
+  scroll.style.cursor = 'pointer';
+  placeTooltip(x, y);
+}
+scroll.addEventListener('pointermove', event => {
+  if (event.pointerType !== 'mouse') return;
+  hoverPos = { x: event.clientX, y: event.clientY };
+  if (drag) { hideTooltip(); return; }
+  if (!hoverFrame) hoverFrame = requestAnimationFrame(updateHover);
+});
+scroll.addEventListener('pointerleave', () => { hoverPos = null; hideTooltip(); });
 
 function download(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -1278,16 +1473,7 @@ scroll.addEventListener('click', event => {
   const bounds = scroll.getBoundingClientRect();
   const x = event.clientX - bounds.left, y = event.clientY - bounds.top;
   if (x >= scroll.clientWidth) return;
-  let hit;
-  if (polar()) {
-    const f = circularFrame(scroll.clientWidth, scroll.clientHeight);
-    hit = hitPolar(f.geom, { cx: f.cx, cy: f.cy, radius: f.radius, ring: f.ring, outer: f.outerRing + 10 }, x, y);
-  } else if (unrooted()) {
-    const f = unrootedFrame(scroll.clientWidth, scroll.clientHeight);
-    hit = hitUnrooted(f.geom, { cx: f.cx, cy: f.cy, scale: f.scale }, x, y);
-  } else {
-    hit = hitRect(activeLayout(), rectFrame(scroll.clientWidth), x, y);
-  }
+  const hit = hitAt(x, y);
   if (hit) inspect(hit); else clearSelection();
 });
 document.addEventListener('keydown', event => {
@@ -1386,7 +1572,9 @@ function saveWorkspace() {
       useLengths: lengths.checked,
       stride: rect.stride,
       width: rect.width,
-      circleScale: circle.scale
+      circleScale: circle.scale,
+      tipLabel: tipLabelMode,
+      labelSize
     }
   };
   download('phylo-workbench_workspace.json', serializeState(state), 'application/json');
@@ -1428,6 +1616,10 @@ function applyWorkspace(text) {
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
   Object.assign(circle, { x: 0, y: 0, scale: v.circleScale });
   zoom.value = String(v.stride); widthZoom.value = String(v.width);
+  labelSize = v.labelSize; labelSizeInput.value = String(labelSize);
+  tipLabelMode = v.tipLabel;
+  renderLabelOptions();
+  if (tipLabelMode !== v.tipLabel) notes.push('saved tip label column not found');
   renderTracks(); renderLegend(); rebuildLayout();
   if (viewLayout?.unresolved.length) notes.push(`${viewLayout.unresolved.length} saved collapsed clades not found`);
   const variant = project.annotations.variants.has(s.selectedVariant) ? s.selectedVariant : '';
@@ -1518,6 +1710,8 @@ el('import').addEventListener('submit', async event => {
       cladeHighlights = new Map();
       resolvedHighlights = [];
       branchColorMap = new Map();
+      cladeInfoCache = new WeakMap();
+      hideTooltip();
       geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
       collapsedKeys = new Set();
       clearSelection();
@@ -1529,7 +1723,7 @@ el('import').addEventListener('submit', async event => {
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
       viewLayout = collapseLayout(project.layout, collapsedKeys);
       expandAllBtn.disabled = true;
-      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
+      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
       Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
       Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
@@ -1539,8 +1733,9 @@ el('import').addEventListener('submit', async event => {
     } else {
       const tableText = await tableFile.text();
       Object.assign(project, attachMetadata(project, tableText, id, variant));
+      cladeInfoCache = new WeakMap();
       activeTracks = [variant]; pinnedVariants = [];
-      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend();
+      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
       selectVariant(''); updateCatalog(); updateTipSearch();
       if (selection) renderInspector({ kind: selectionKind, point: selection });
@@ -1572,6 +1767,8 @@ for (const input of [rotation, sweep]) input.oninput = () => { geometry = undefi
 unrootedRotation.oninput = () => { unrootedGeom = null; unrootedPath = null; schedule(); };
 widthZoom.oninput = () => setWidth(Number(widthZoom.value), scroll.clientWidth * .31);
 zoom.oninput = () => setStride(Number(zoom.value), scroll.clientHeight / 2);
+tipLabelSelect.onchange = () => { tipLabelMode = tipLabelSelect.value; headKey = ''; schedule(); };
+labelSizeInput.oninput = () => { labelSize = Number(labelSizeInput.value); schedule(); };
 el('search').oninput = updateCatalog;
 el('catalog').onchange = event => selectVariant(event.target.value);
 tipSearch.oninput = updateTipSearch;
