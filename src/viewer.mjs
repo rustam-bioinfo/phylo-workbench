@@ -48,6 +48,8 @@ const unrooted = () => layoutMode === 'unrooted';
 const radial = () => polar() || unrooted();
 const rect = { x: 0, top: 0, width: 1, stride: 20, fit: false };
 const circle = { x: 0, y: 0, scale: 1 };
+const unrootedCam = { x: 0, y: 0, scale: 1 };
+const radialCam = () => (polar() ? circle : unrootedCam);
 let project, viewLayout = null, geometry, circularPath = null, circularTrackSprite = null, unrootedGeom = null, unrootedPath = null;
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
@@ -669,6 +671,7 @@ function setFocus(stack) {
   if (!project) return;
   focusStack = stack;
   Object.assign(circle, { x: 0, y: 0, scale: 1 });
+  Object.assign(unrootedCam, { x: 0, y: 0, scale: 1 });
   Object.assign(rect, { x: 0, top: 0, width: 1 });
   widthZoom.value = 1;
   rebuildLayout();
@@ -775,7 +778,7 @@ function fitRect() {
 }
 function fitView() {
   if (!project) return;
-  if (radial()) Object.assign(circle, { x: 0, y: 0, scale: 1 });
+  if (radial()) Object.assign(radialCam(), { x: 0, y: 0, scale: 1 });
   else fitRect();
   schedule();
 }
@@ -807,9 +810,9 @@ function circularFrame(w, h) {
 function unrootedFrame(w, h) {
   const geom = ensureUnrooted();
   const base = Math.max(12, Math.min(w, h) / 2 - 28);
-  const branchRadius = base * circle.scale;
+  const branchRadius = base * unrootedCam.scale;
   const scale = geom.outerRadius ? branchRadius / geom.outerRadius : 1;
-  const cx = w / 2 + circle.x, cy = h / 2 + circle.y;
+  const cx = w / 2 + unrootedCam.x, cy = h / 2 + unrootedCam.y;
   return { geom, branchRadius, scale, cx, cy };
 }
 
@@ -828,8 +831,8 @@ function focusTip(id) {
   } else {
     const f = unrootedFrame(scroll.clientWidth, scroll.clientHeight);
     const t = f.geom.tips[row.y];
-    circle.x = -t.x * f.scale;
-    circle.y = -t.y * f.scale;
+    unrootedCam.x = -t.x * f.scale;
+    unrootedCam.y = -t.y * f.scale;
   }
   schedule();
 }
@@ -1366,9 +1369,10 @@ scroll.addEventListener('wheel', event => {
   const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroll.clientHeight : 1;
   const factor = Math.exp(clamp(-event.deltaY * units * .003, -.6, .6));
   if (radial()) {
-    const next = clamp(circle.scale * factor, .25, 32), ratio = next / circle.scale;
+    const cam = radialCam();
+    const next = clamp(cam.scale * factor, .25, 32), ratio = next / cam.scale;
     const ax = x - scroll.clientWidth / 2, ay = y - scroll.clientHeight / 2;
-    circle.x = ax - (ax - circle.x) * ratio; circle.y = ay - (ay - circle.y) * ratio; circle.scale = next;
+    cam.x = ax - (ax - cam.x) * ratio; cam.y = ay - (ay - cam.y) * ratio; cam.scale = next;
   } else if (event.shiftKey) setWidth(clamp(rect.width * factor, 1, 16), x);
   else setStride(clamp(rect.stride * factor, Math.min(.001, rect.stride), 80), y);
   schedule();
@@ -1377,13 +1381,14 @@ scroll.addEventListener('pointerdown', event => {
   downAt = { x: event.clientX, y: event.clientY };
   hideTooltip();
   if (!project || event.pointerType !== 'mouse' || event.button !== 0 || event.target !== el('spacer') && event.offsetX >= scroll.clientWidth) return;
-  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, radial: radial(), left: radial() ? circle.x : rect.x, top: radial() ? circle.y : scroll.scrollTop };
+  const cam = radial() ? radialCam() : null;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, cam, left: cam ? cam.x : rect.x, top: cam ? cam.y : scroll.scrollTop };
   scroll.setPointerCapture(event.pointerId);
 });
 scroll.addEventListener('pointermove', event => {
   if (!drag || drag.id !== event.pointerId) return;
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-  if (drag.radial) { circle.x = drag.left + dx; circle.y = drag.top + dy; }
+  if (drag.cam) { drag.cam.x = drag.left + dx; drag.cam.y = drag.top + dy; }
   else { rect.x = drag.left + dx; rect.fit = false; scroll.scrollTop = drag.top - dy; rect.top = scroll.scrollTop; }
   schedule();
 });
@@ -1762,7 +1767,7 @@ function saveWorkspace() {
       useLengths: lengths.checked,
       stride: rect.stride,
       width: rect.width,
-      circleScale: circle.scale,
+      circleScale: radialCam().scale,
       tipLabel: tipLabelMode,
       labelSize
     }
@@ -1808,7 +1813,8 @@ function applyWorkspace(text) {
   supportToggle.checked = v.support; supportDotsToggle.checked = v.supportDots; supportMin.value = String(v.minSupport);
   rotation.value = String(v.rotation); sweep.value = String(v.sweep);
   Object.assign(rect, { x: 0, top: 0, width: v.width, stride: v.stride, fit: false });
-  Object.assign(circle, { x: 0, y: 0, scale: v.circleScale });
+  Object.assign(circle, { x: 0, y: 0, scale: layoutMode === 'polar' ? v.circleScale : 1 });
+  Object.assign(unrootedCam, { x: 0, y: 0, scale: layoutMode === 'unrooted' ? v.circleScale : 1 });
   zoom.value = String(v.stride); widthZoom.value = String(v.width);
   labelSize = v.labelSize; labelSizeInput.value = String(labelSize);
   tipLabelMode = v.tipLabel;
@@ -1921,7 +1927,9 @@ el('import').addEventListener('submit', async event => {
       buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderHighlightsList(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
       Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
-      Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
+      Object.assign(circle, { x: 0, y: 0, scale: 1 });
+      Object.assign(unrootedCam, { x: 0, y: 0, scale: 1 });
+      zoom.value = 20; widthZoom.value = 1;
       el('search').value = ''; tipSearch.value = ''; selectVariant(''); updateCatalog(); updateTipSearch(); syncMode();
       updateFocusBanner();
       fitButton.disabled = svgButton.disabled = saveButton.disabled = loadButton.disabled = false;
