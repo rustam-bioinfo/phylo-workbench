@@ -6,6 +6,7 @@
 <title>Phylo Workbench</title>
 <link rel='stylesheet' href='./src/viewer.css'>
 <link rel='stylesheet' href='./src/focus.css'>
+<link rel='stylesheet' href='./src/labels.css'>
 </head>
 <body>
 <header class='topbar'>
@@ -62,12 +63,14 @@
       </span>
     </div>
     <div class='track-head' id='track-head'>
-      <span>Tree</span>
-      <span>Tip ID · Variant</span>
+      <span class='th-title' id='th-tree'>Tree</span>
+      <span class='th-title' id='th-tip'>Tip ID · Variant</span>
+      <span id='th-cols'></span>
     </div>
     <div class='viewport'>
       <div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div>
       <canvas id='canvas' aria-label='Tree and tip annotations' role='img'></canvas>
+      <div id='tooltip' class='tooltip' role='tooltip' hidden></div>
       <div class='hud' aria-label='View controls'>
         <button id='btn-fit' type='button' disabled title='Fit tree (F)'>Fit</button>
       </div>
@@ -148,6 +151,14 @@
       </section>
 
       <section class='tab-panel' data-panel='tracks' hidden>
+        <div class='control-group'>
+          <h3>Tip labels</h3>
+          <label class='field'>Label text
+            <select id='tip-label'><option value='id-variant'>Tip ID · Variant</option></select>
+          </label>
+          <label class='field'>Label size <input id='label-size' type='range' min='6' max='24' step='1' value='12'></label>
+          <p class='muted'>Labels appear when rows are tall enough (Rectangular) or when the ring is zoomed in far enough (Circular). Hover a tip or ring to see its values.</p>
+        </div>
         <div class='control-group'>
           <h3>Metadata tracks</h3>
           <p class='muted'>Select columns to display as color strips or rings.</p>

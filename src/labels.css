@@ -1,0 +1,56 @@
+.track-head {
+  display: block;
+  position: relative;
+  height: 24px;
+  padding: 0;
+  overflow: hidden;
+}
+.track-head .th-title {
+  position: absolute;
+  bottom: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+#th-tree { left: 14px; }
+.track-head .th-col {
+  position: absolute;
+  bottom: 4px;
+  max-height: calc(100% - 8px);
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.tooltip {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 6px 8px;
+  background: rgba(23, 40, 59, 0.94);
+  color: #ffffff;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 4px 14px rgba(18, 40, 64, 0.28);
+}
+.tooltip .tt-title {
+  font-weight: 700;
+  margin-bottom: 3px;
+  overflow-wrap: anywhere;
+}
+.tooltip .tt-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  overflow-wrap: anywhere;
+}
+.tooltip .tt-key {
+  color: #b8c6d6;
+}

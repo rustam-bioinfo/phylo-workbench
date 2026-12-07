@@ -58,7 +58,9 @@ export function parseState(text) {
       useLengths: view.useLengths !== false,
       stride: num(view.stride, 0.001, 80, 20),
       width: num(view.width, 1, 16, 1),
-      circleScale: num(view.circleScale, 0.25, 32, 1)
+      circleScale: num(view.circleScale, 0.25, 32, 1),
+      tipLabel: typeof view.tipLabel === 'string' && view.tipLabel.length > 0 && view.tipLabel.length <= 200 ? view.tipLabel : 'id-variant',
+      labelSize: num(view.labelSize, 6, 24, 12)
     }
   };
 }
