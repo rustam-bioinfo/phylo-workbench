@@ -15,6 +15,7 @@ import {
   LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode, tipLabelText, labelModeTitle,
   tooltipLines, radialLabelPlacement, labelsFit, headerHeight, trackHeaderSpecs, tipTitleLeft, ringIndexAt
 } from './labels.mjs';
+import { resolveCategoryColor, circularCladeLabelPlacement } from './annotations-ui.mjs';
 
 const el = id => document.getElementById(id);
 const scroll = el('scroll'), canvas = el('canvas'), ctx = canvas.getContext('2d');
@@ -32,7 +33,7 @@ const zoom = el('zoom'), widthZoom = el('width-zoom');
 const fitButton = el('btn-fit'), svgButton = el('btn-svg'), saveButton = el('btn-save'), loadButton = el('btn-load');
 const stateInput = el('state-file');
 const pinButton = el('btn-pin'), clearPinsButton = el('btn-clear-pins');
-const trackList = el('track-list'), legendList = el('legend-list');
+const trackList = el('track-list'), legendList = el('legend-list'), highlightList = el('highlight-list');
 const tipSearch = el('tip-search'), tipStatus = el('tip-status'), tipResults = el('tip-results');
 const inspector = el('inspector'), trackHead = el('track-head'), auditBtn = el('audit-btn');
 const trackHeadTree = el('th-tree'), trackHeadTip = el('th-tip'), trackHeadCols = el('th-cols');
@@ -50,7 +51,7 @@ const circle = { x: 0, y: 0, scale: 1 };
 let project, viewLayout = null, geometry, circularPath = null, unrootedGeom = null, unrootedPath = null;
 let frame = 0, drag, downAt = null, selected = '', matches = [], hits = new Set(), cursor = -1, focusedTip = '';
 let variantsByTip = new Map(), tipsById = new Map();
-let activeTracks = [], trackColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
+let activeTracks = [], trackColors = new Map(), customColors = new Map(), trackStats = new Map(), trackModes = new Map(), trackRamp = 'viridis', trackCache = [];
 let cladeHighlights = new Map(), resolvedHighlights = [], branchColorMap = new Map();
 let pinnedVariants = [], pinColorMap = null, selection = null, selectionKind = '';
 let rootSplit = [], collapsedKeys = new Set(), focusStack = [];
@@ -93,7 +94,7 @@ function colorForCell(col, rawValue) {
     const stats = trackStats.get(col);
     if (stats) return continuousColor(rawValue, stats.min, stats.max, trackRamp);
   }
-  return trackColors.get(col)?.get(rawValue) ?? MISSING_COLOR;
+  return resolveCategoryColor(col, rawValue, trackColors, customColors, MISSING_COLOR);
 }
 
 function rebuildBranchColors() {
@@ -342,27 +343,95 @@ function renderTracks() {
   trackList.replaceChildren(...nodes);
 }
 
+function renderHighlightsList() {
+  if (!highlightList) return;
+  if (!cladeHighlights.size) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No clade highlights. Click an internal branch to add one.';
+    highlightList.replaceChildren(empty);
+    return;
+  }
+  const byKey = new Map(resolvedHighlights.map(h => [h.key, h]));
+  const rows = [];
+  for (const [key, item] of cladeHighlights) {
+    const resolved = byKey.get(key);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+    const left = document.createElement('button');
+    left.type = 'button';
+    left.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1;min-width:0;text-align:left;padding:3px 6px;font-size:12px;';
+    const sw = document.createElement('span');
+    sw.className = 'swatch';
+    sw.style.background = item.color;
+    const text = document.createElement('span');
+    text.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    const count = resolved ? `${resolved.maxY - resolved.minY + 1} tips` : 'hidden';
+    text.textContent = item.label ? `${item.label} (${count})` : `Clade (${count})`;
+    left.append(sw, text);
+    left.disabled = !resolved;
+    left.onclick = () => {
+      if (resolved?.point) inspect({ kind: 'clade', point: resolved.point });
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '\u00d7';
+    del.title = 'Remove highlight';
+    del.style.cssText = 'padding:1px 6px;font-size:12px;';
+    del.onclick = () => {
+      cladeHighlights.delete(key);
+      resolvedHighlights = resolveHighlights(activeLayout(), cladeHighlights);
+      renderHighlightsList();
+      schedule();
+    };
+    row.append(left, del);
+    rows.push(row);
+  }
+  highlightList.replaceChildren(...rows);
+}
+
 function renderLegend() {
   pinColorMap = pinnedVariants.length ? assignColors(pinnedVariants) : null;
+  const nodes = [];
   if (pinnedVariants.length) {
-    legendList.replaceChildren(...pinnedVariants.map(v => {
+    const title = document.createElement('div');
+    title.textContent = 'Pinned variants';
+    title.style.fontWeight = '600';
+    nodes.push(title);
+    for (const v of pinnedVariants) {
       const row = document.createElement('div');
       row.className = 'legend-item';
       const sw = document.createElement('span');
       sw.className = 'swatch';
       sw.style.background = pinColorMap.get(v);
       const label = document.createElement('span');
-      label.textContent = `Pinned: ${v}`;
+      label.textContent = v;
       row.append(sw, label);
-      return row;
-    }));
-  } else if (activeTracks.length) {
-    const primary = activeTracks[0];
-    if (trackModes.get(primary) === 'continuous') {
-      const stats = trackStats.get(primary);
-      const title = document.createElement('div');
-      title.textContent = primary;
-      title.style.fontWeight = '600';
+      nodes.push(row);
+    }
+  }
+  for (const col of activeTracks) {
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;font-weight:600;';
+    const title = document.createElement('span');
+    title.textContent = col;
+    head.append(title);
+    if (customColors.get(col)?.size) {
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.textContent = 'Reset';
+      reset.style.cssText = 'padding:0 5px;font-size:10px;font-weight:400;';
+      reset.onclick = () => {
+        customColors.delete(col);
+        rebuildTrackCache();
+        renderLegend();
+        schedule();
+      };
+      head.append(reset);
+    }
+    nodes.push(head);
+    if (trackModes.get(col) === 'continuous') {
+      const stats = trackStats.get(col);
       const bar = document.createElement('div');
       bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(trackRamp).join(',')});`;
       const ticks = document.createElement('div');
@@ -372,34 +441,50 @@ function renderLegend() {
       const maxSpan = document.createElement('span');
       maxSpan.textContent = formatNumber(stats.max);
       ticks.append(minSpan, maxSpan);
-      legendList.replaceChildren(title, bar, ticks);
+      nodes.push(bar, ticks);
     } else {
-      const colorMap = trackColors.get(primary) ?? new Map();
-      const items = [];
+      const colorMap = trackColors.get(col) ?? new Map();
       let count = 0;
-      for (const [val, color] of colorMap) {
+      for (const [val] of colorMap) {
         if (count >= 10) break;
-        items.push([`${primary}: ${val}`, color]);
-        count += 1;
-      }
-      legendList.replaceChildren(...items.map(([text, color]) => {
+        const currentColor = resolveCategoryColor(col, val, trackColors, customColors, MISSING_COLOR);
         const row = document.createElement('div');
         row.className = 'legend-item';
-        const sw = document.createElement('span');
-        sw.className = 'swatch';
-        sw.style.background = color;
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.value = currentColor;
+        picker.title = `Change color for ${val}`;
+        picker.style.cssText = 'width:15px;height:15px;padding:0;border:0;background:transparent;cursor:pointer;flex:none;';
+        picker.onchange = () => {
+          let map = customColors.get(col);
+          if (!map) { map = new Map(); customColors.set(col, map); }
+          map.set(val, picker.value.toLowerCase());
+          rebuildTrackCache();
+          renderLegend();
+          schedule();
+        };
         const label = document.createElement('span');
-        label.textContent = text;
-        row.append(sw, label);
-        return row;
-      }));
+        label.textContent = val;
+        row.append(picker, label);
+        nodes.push(row);
+        count += 1;
+      }
+      if (colorMap.size > 10) {
+        const more = document.createElement('div');
+        more.className = 'muted';
+        more.style.fontSize = '11px';
+        more.textContent = `+ ${colorMap.size - 10} more`;
+        nodes.push(more);
+      }
     }
-  } else {
+  }
+  if (!nodes.length) {
     const empty = document.createElement('span');
     empty.className = 'muted';
     empty.textContent = 'No active tracks or pins.';
-    legendList.replaceChildren(empty);
+    nodes.push(empty);
   }
+  legendList.replaceChildren(...nodes);
   clearPinsButton.disabled = !pinnedVariants.length;
 }
 
@@ -453,6 +538,7 @@ function rebuildViewLayout() {
   if (!project) return;
   viewLayout = collapseLayout(project.layout, collapsedKeys);
   resolvedHighlights = resolveHighlights(viewLayout, cladeHighlights);
+  renderHighlightsList();
   expandAllBtn.disabled = !collapsedKeys.size;
   geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null;
   rebuildTrackCache();
@@ -812,6 +898,18 @@ function drawCircular(w, h) {
       ctx.beginPath();
       ctx.arc(cx, cy, outerRing + 10, a0, a1);
       ctx.stroke();
+      if (hl.label) {
+        const place = circularCladeLabelPlacement(a0, a1, outerRing + 16, cx, cy);
+        ctx.save();
+        ctx.translate(place.x, place.y);
+        ctx.rotate(place.rotation);
+        ctx.font = '600 11px system-ui';
+        ctx.fillStyle = '#17283b';
+        ctx.textAlign = place.align;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hl.label, 0, 0);
+        ctx.restore();
+      }
     }
     ctx.restore();
   }
@@ -1437,6 +1535,7 @@ function renderInspector(hit) {
         hlBtns.append(actionButton(existing ? 'Update' : 'Highlight', () => {
           cladeHighlights.set(key, { color: colorInput.value, label: labelInput.value.trim() });
           resolvedHighlights = resolveHighlights(activeLayout(), cladeHighlights);
+          renderHighlightsList();
           renderInspector(hit);
           schedule();
         }));
@@ -1444,6 +1543,7 @@ function renderInspector(hit) {
           hlBtns.append(actionButton('Remove', () => {
             cladeHighlights.delete(key);
             resolvedHighlights = resolveHighlights(activeLayout(), cladeHighlights);
+            renderHighlightsList();
             renderInspector(hit);
             schedule();
           }));
@@ -1505,7 +1605,10 @@ function legendGroups() {
       });
     } else {
       const entries = [...(trackColors.get(col) ?? new Map())];
-      const items = entries.slice(0, 10).map(([label, color]) => ({ label, color }));
+      const items = entries.slice(0, 10).map(([label]) => ({
+        label,
+        color: resolveCategoryColor(col, label, trackColors, customColors, MISSING_COLOR)
+      }));
       if (entries.length > 10) items.push({ label: `${entries.length - 10} other values`, color: OTHER_COLOR });
       items.push({ label: 'missing', color: MISSING_COLOR });
       groups.push({ title: col, items });
@@ -1546,12 +1649,17 @@ function exportSvg() {
 }
 function saveWorkspace() {
   if (!project) return;
+  const serializedCustomColors = {};
+  for (const [col, map] of customColors) {
+    if (map.size) serializedCustomColors[col] = Object.fromEntries(map);
+  }
   const state = {
     idColumn: project.idColumn,
     variantColumn: project.variantColumn,
     tracks: activeTracks,
     trackModes: Object.fromEntries(trackModes),
     trackRamp,
+    customColors: serializedCustomColors,
     highlights: [...cladeHighlights.entries()].map(([key, item]) => ({ key, color: item.color, label: item.label })),
     pinned: pinnedVariants,
     selectedVariant: selected,
@@ -1590,6 +1698,10 @@ function applyWorkspace(text) {
     if (known.has(col) && (mode === 'categorical' || trackStats.get(col)?.isNumeric)) trackModes.set(col, mode);
   }
   trackRamp = s.trackRamp;
+  customColors = new Map();
+  for (const [col, entries] of Object.entries(s.customColors ?? {})) {
+    if (known.has(col)) customColors.set(col, new Map(Object.entries(entries)));
+  }
   cladeHighlights = new Map(s.highlights.map(h => [h.key, { color: h.color, label: h.label }]));
   pinnedVariants = s.pinned.filter(value => project.annotations.variants.has(value));
   let rooting = v.rooting;
@@ -1710,6 +1822,7 @@ el('import').addEventListener('submit', async event => {
       cladeHighlights = new Map();
       resolvedHighlights = [];
       branchColorMap = new Map();
+      customColors = new Map();
       cladeInfoCache = new WeakMap();
       hideTooltip();
       geometry = undefined; circularPath = null; unrootedGeom = null; unrootedPath = null; focusedTip = '';
@@ -1723,7 +1836,7 @@ el('import').addEventListener('submit', async event => {
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
       viewLayout = collapseLayout(project.layout, collapsedKeys);
       expandAllBtn.disabled = true;
-      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderLabelOptions();
+      buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderHighlightsList(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
       Object.assign(rect, { x: 0, top: 0, width: 1, stride: 20, fit: false });
       Object.assign(circle, { x: 0, y: 0, scale: 1 }); zoom.value = 20; widthZoom.value = 1;
@@ -1734,6 +1847,7 @@ el('import').addEventListener('submit', async event => {
       const tableText = await tableFile.text();
       Object.assign(project, attachMetadata(project, tableText, id, variant));
       cladeInfoCache = new WeakMap();
+      customColors = new Map();
       activeTracks = [variant]; pinnedVariants = [];
       buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
@@ -1776,4 +1890,5 @@ tipResults.onchange = event => { if (event.target.value) focusTip(event.target.v
 el('prev').onclick = () => jump(-1); el('next').onclick = () => jump(1);
 renderTracks();
 renderLegend();
+renderHighlightsList();
 syncMode();
