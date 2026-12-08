@@ -4,8 +4,26 @@ import { joinAnnotations, joinMetadataTable } from './annotations.mjs';
 const NEGATIVE_EPSILON = -1e-6;
 
 export function detectDelimiter(headerLine) {
-  if (headerLine.includes('\t')) return '\t';
-  if (headerLine.includes(',')) return ',';
+  let quoted = false;
+  let hasTab = false;
+  let hasComma = false;
+  for (let i = 0; i < headerLine.length; i += 1) {
+    const ch = headerLine[i];
+    if (quoted) {
+      if (ch === '"' && headerLine[i + 1] === '"') i += 1;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === '\t') {
+      hasTab = true;
+    } else if (ch === ',') {
+      hasComma = true;
+    } else if (ch === '\r' || ch === '\n') {
+      break;
+    }
+  }
+  if (hasTab) return '\t';
+  if (hasComma) return ',';
   return '\t';
 }
 
@@ -32,12 +50,56 @@ export function parseDelimitedRow(line, delimiter) {
   return fields;
 }
 
+function parseDelimitedTable(cleanedText, delimiter) {
+  if (delimiter !== ',') {
+    const rows = [];
+    for (const line of cleanedText.split(/\r?\n/)) {
+      if (line === '') continue;
+      rows.push(line.split(delimiter));
+    }
+    return rows;
+  }
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < cleanedText.length; i += 1) {
+    const ch = cleanedText[i];
+    if (quoted) {
+      if (ch === '"' && cleanedText[i + 1] === '"') { field += '"'; i += 1; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === '') {
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && cleanedText[i + 1] === '\n') i += 1;
+      if (row.length || field !== '') {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+      }
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw new Error('Unterminated quoted CSV field');
+  if (row.length || field !== '') {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
 export function previewTableHeaders(text) {
   const cleaned = text.replace(/^\uFEFF/, '');
-  const firstLine = cleaned.split(/\r?\n/, 1)[0] ?? '';
-  const delimiter = detectDelimiter(firstLine);
-  const headers = parseDelimitedRow(firstLine, delimiter);
-  if (headers.some(value => !value) || new Set(headers).size !== headers.length) {
+  const delimiter = detectDelimiter(cleaned);
+  const rows = parseDelimitedTable(cleaned, delimiter);
+  const headers = rows[0] ?? [];
+  if (!headers.length || headers.some(value => !value) || new Set(headers).size !== headers.length) {
     throw new Error('Empty or duplicate table headers');
   }
   return { headers, delimiter };
@@ -237,26 +299,31 @@ export function emptyMetadata() {
   };
 }
 
-export function attachMetadata(project, tableText, idColumn, variantColumn) {
-  const lines = tableText.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const headerLine = lines.shift() ?? '';
-  const delimiter = detectDelimiter(headerLine);
-  const headers = parseDelimitedRow(headerLine, delimiter);
-  if (headers.some(value => !value) || new Set(headers).size !== headers.length) throw new Error('Empty or duplicate table headers');
-  const id = headers.indexOf(idColumn), variant = headers.indexOf(variantColumn);
-  if (id < 0 || variant < 0 || id === variant) throw new Error('Select distinct ID and variant columns');
+export function attachMetadata(project, tableText, idColumn, variantColumn = '') {
+  const cleaned = tableText.replace(/^\uFEFF/, '');
+  const delimiter = detectDelimiter(cleaned);
+  const allRows = parseDelimitedTable(cleaned, delimiter);
+  const headers = allRows.shift() ?? [];
+  if (!headers.length || headers.some(value => !value) || new Set(headers).size !== headers.length) {
+    throw new Error('Empty or duplicate table headers');
+  }
+  const id = headers.indexOf(idColumn);
+  if (id < 0) throw new Error('Select a valid ID column');
+  const hasVariant = typeof variantColumn === 'string' && variantColumn !== '';
+  const variant = hasVariant ? headers.indexOf(variantColumn) : -1;
+  if (hasVariant && (variant < 0 || id === variant)) {
+    throw new Error('Select distinct ID and variant columns');
+  }
   const rows = [];
-  const records = lines.flatMap((line, i) => {
-    if (line === '') return [];
-    const fields = parseDelimitedRow(line, delimiter);
+  const records = allRows.map((fields, i) => {
     if (fields.length !== headers.length) throw new Error(`Incorrect table field count on line ${i + 2}`);
     rows.push(fields);
-    return [{ id: fields[id], variant: fields[variant] }];
+    return { id: fields[id], variant: hasVariant ? fields[variant] : '' };
   });
   const tipIds = project.layout.tips.map(point => point.node.name);
-  const annotations = joinAnnotations(tipIds, records);
+  const annotations = joinAnnotations(tipIds, records, hasVariant);
   const metadata = joinMetadataTable(tipIds, headers, rows, idColumn);
-  return { annotations, metadata, idColumn, variantColumn, hasMetadata: true };
+  return { annotations, metadata, idColumn, variantColumn: hasVariant ? variantColumn : '', hasMetadata: true };
 }
 
 export function importProject(newick, tableText = '', idColumn = '', variantColumn = '') {

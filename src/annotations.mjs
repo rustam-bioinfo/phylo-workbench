@@ -1,4 +1,4 @@
-export function joinAnnotations(tipIds, records) {
+export function joinAnnotations(tipIds, records, hasVariant = true) {
   const tips = new Set(tipIds);
   if (tips.size !== tipIds.length) throw new Error('Duplicate tree tip IDs');
   const byId = new Map();
@@ -16,6 +16,7 @@ export function joinAnnotations(tipIds, records) {
   const missing = [];
   for (const id of tipIds) {
     if (!byId.has(id)) { unmatched.push(id); continue; }
+    if (!hasVariant) continue;
     const variant = byId.get(id);
     if (variant == null || variant === '') { missing.push(id); continue; }
     if (!variants.has(variant)) variants.set(variant, []);
