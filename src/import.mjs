@@ -86,22 +86,59 @@ function parseCommentMeta(comment) {
 }
 
 function extractNexus(text) {
-  const treesBlock = text.match(/begin\s+trees\s*;([\s\S]*?)end\s*;/i);
-  if (!treesBlock) throw new Error('NEXUS file has no TREES block');
-  const body = treesBlock[1];
-  const translate = new Map();
-  const transMatch = body.match(/translate\b([\s\S]*?);/i);
-  if (transMatch) {
-    const tokens = transMatch[1].match(/'(?:''|[^'])*'|[^\s,;]+/g) ?? [];
-    for (let i = 0; i + 1 < tokens.length; i += 2) {
-      const key = tokens[i].replace(/^'|'$/g, '').replaceAll("''", "'");
-      const val = tokens[i + 1].replace(/^'|'$/g, '').replaceAll("''", "'");
-      translate.set(key, val);
+  const commands = text
+    .replace(/^\s*#nexus\b/i, '')
+    .matchAll(/(?:'(?:''|[^'])*'|\[[^\]]*\]|[^;'\[])+;/g);
+  const stripLeadingComments = value =>
+    value.replace(/^(?:\s|\[[^\]]*\])*/, '');
+  const decodeLabel = value =>
+    value.replace(/^'|'$/g, '').replaceAll("''", "'");
+
+  let inTrees = false;
+  let foundTreesBlock = false;
+  let tree = null;
+  let translate = new Map();
+
+  for (const [raw] of commands) {
+    const command = stripLeadingComments(raw.slice(0, -1)).trim();
+
+    if (/^begin\s+trees$/i.test(command)) {
+      inTrees = true;
+      foundTreesBlock = true;
+      translate = new Map();
+      continue;
     }
+
+    if (!inTrees) continue;
+    if (/^(?:end|endblock)$/i.test(command)) {
+      inTrees = false;
+      continue;
+    }
+
+    const translation = command.match(/^translate\s+([\s\S]*)$/i);
+    if (translation) {
+      const tokens = translation[1].match(/'(?:''|[^'])*'|[^\s,;]+/g) ?? [];
+      for (let i = 0; i + 1 < tokens.length; i += 2) {
+        translate.set(decodeLabel(tokens[i]), decodeLabel(tokens[i + 1]));
+      }
+      continue;
+    }
+
+    if (!/^(?:tree|utree)\b/i.test(command)) continue;
+    if (tree) {
+      throw new Error('NEXUS contains multiple trees. Export one tree and load it again.');
+    }
+
+    const definition = command.match(
+      /^(?:tree|utree)\s+(?:\*\s*)?(?:'(?:''|[^'])*'|[^\s=]+)\s*=\s*([\s\S]+)$/i
+    );
+    if (!definition) throw new Error('Invalid NEXUS tree definition');
+    tree = { newick: `${definition[1]};`, translate };
   }
-  const treeMatch = body.match(/tree\s+(?:'(?:''|[^'])*'|\S+)\s*=\s*(?:\[[^\]]*\]\s*)*(\([\s\S]*?;)/i);
-  if (!treeMatch) throw new Error('NEXUS TREES block has no tree definition');
-  return { newick: treeMatch[1], translate };
+
+  if (!foundTreesBlock) throw new Error('NEXUS file has no TREES block');
+  if (!tree) throw new Error('NEXUS TREES block has no tree definition');
+  return tree;
 }
 
 function applyTranslate(root, translate) {
@@ -224,6 +261,28 @@ export function attachMetadata(project, tableText, idColumn, variantColumn) {
 
 export function importProject(newick, tableText = '', idColumn = '', variantColumn = '') {
   const root = parseNewick(newick);
+  const seen = new Set();
+  const duplicates = new Set();
+  const pending = [root];
+
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.children.length) {
+      for (const child of node.children) pending.push(child);
+      continue;
+    }
+    if (seen.has(node.name)) duplicates.add(node.name);
+    seen.add(node.name);
+  }
+
+  if (duplicates.size) {
+    const preview = [...duplicates].slice(0, 10).join(', ');
+    const remaining = duplicates.size > 10
+      ? ` (and ${duplicates.size - 10} more)`
+      : '';
+    throw new Error(`Duplicate tree tip IDs: ${preview}${remaining}`);
+  }
+
   const layout = layoutTree(root);
   const base = { root, layout };
   const meta = tableText && tableText.trim()
