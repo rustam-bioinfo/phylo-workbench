@@ -10,7 +10,8 @@ import { cladeTipIds } from './export.mjs';
 import { LABEL_NONE, labelsFit } from './labels.mjs';
 import {
   el, dom, state, polar, unrooted, radial, radialCam, clamp,
-  activeLayout, isFocused, visibleRowForTip, colorForCell, rebuildBranchColors, trackWidthForMode
+  activeLayout, isFocused, visibleRowForTip, colorForCell, rebuildBranchColors,
+  trackWidthForMode, polarTrackLayout
 } from './viewer-state.mjs';
 import { createPanelsUI } from './panels-ui.mjs';
 import { download, createInspectorUI } from './inspector-ui.mjs';
@@ -372,15 +373,16 @@ function rectFrame(w) {
 
 function circularFrame(w, h) {
   const geom = ensureGeometry();
-  const trackCount = state.activeTracks.length, ringGap = 7;
+  const trackCount = state.activeTracks.length;
+  const { totalSpan } = polarTrackLayout(0);
   const labelReserve = state.tipLabelMode !== LABEL_NONE && labelsFit(Math.min(w, h) * 0.35, geom.step, state.labelSize)
     ? Math.min(Math.min(w, h) * 0.22, 110) : 0;
-  const base = Math.max(12, Math.min(w, h) / 2 - 22 - trackCount * ringGap - labelReserve);
+  const base = Math.max(12, Math.min(w, h) / 2 - 22 - totalSpan - labelReserve);
   const ring = base * state.circle.scale, branchRadius = (base - 10) * state.circle.scale;
   const cx = w / 2 + state.circle.x, cy = h / 2 + state.circle.y;
   const radius = r => (geom.outerRadius ? r / geom.outerRadius * branchRadius : 0);
-  const outerRing = ring + (trackCount ? 4 + trackCount * ringGap : 2);
-  return { geom, trackCount, ringGap, base, ring, branchRadius, cx, cy, radius, outerRing };
+  const outerRing = ring + (trackCount ? 4 + totalSpan : 2);
+  return { geom, trackCount, base, ring, branchRadius, cx, cy, radius, outerRing };
 }
 
 function unrootedFrame(w, h) {

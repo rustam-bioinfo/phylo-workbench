@@ -135,6 +135,20 @@ export function trackWidthForMode(mode) {
   return 14;
 }
 
+export function polarTrackLayout(startRadius) {
+  let cursor = startRadius;
+  const tracks = state.activeTracks.map((col, idx) => {
+    const mode = state.trackCache[idx]?.mode ?? state.trackModes.get(col) ?? 'categorical';
+    const thickness = mode === 'bar' ? 24 : 4.5;
+    const gap = mode === 'bar' ? 4 : 2.5;
+    const rInner = cursor;
+    const rCenter = rInner + thickness * 0.5;
+    cursor += thickness + gap;
+    return { idx, col, mode, rInner, thickness, rCenter };
+  });
+  return { tracks, totalSpan: Math.max(0, cursor - startRadius) };
+}
+
 export function binaryPresentColor(col) {
   return state.customColors.get(col)?.get('present') ?? BINARY_PRESENT_COLOR;
 }
