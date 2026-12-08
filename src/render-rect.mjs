@@ -1,9 +1,25 @@
 import { parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { supportMarkerStyle } from './branch-style.mjs';
-import { LABEL_NONE, labelModeTitle, headerHeight, trackHeaderSpecs, tipTitleLeft } from './labels.mjs';
+import { LABEL_NONE, labelModeTitle, headerHeight } from './labels.mjs';
+import { BINARY_ABSENT_COLOR, MISSING_COLOR } from './palette.mjs';
 import {
-  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel
+  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel, trackWidthForMode
 } from './viewer-state.mjs';
+
+const TRACK_GAP = 3;
+
+function rectTrackLayout(gutter) {
+  let left = gutter + 21;
+  const cols = state.activeTracks.map((col, idx) => {
+    const cached = state.trackCache[idx];
+    const mode = cached?.mode ?? state.trackModes.get(col) ?? 'categorical';
+    const width = cached?.width ?? trackWidthForMode(mode);
+    const spec = { col, mode, left, width };
+    left += width + TRACK_GAP;
+    return spec;
+  });
+  return { cols, tipLeft: cols.length ? left + 2 : gutter + 22 };
+}
 
 export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
   const ctx = dom.ctx;
@@ -29,22 +45,37 @@ export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
 
 export function renderTrackHeaders(w) {
   const gutter = Math.floor(w * 0.62);
-  const key = [w, state.tipLabelMode, state.activeTracks.join('\u0001')].join('|');
+  const modesKey = state.activeTracks.map(c => `${c}:${state.trackModes.get(c) ?? 'categorical'}`).join('\u0001');
+  const key = [w, state.tipLabelMode, modesKey].join('|');
   if (key === state.headKey) return;
   state.headKey = key;
+  const { cols, tipLeft } = rectTrackLayout(gutter);
   dom.trackHead.style.height = `${headerHeight(state.activeTracks)}px`;
   dom.trackHeadTree.style.left = '14px';
-  dom.trackHeadTip.style.left = `${tipTitleLeft(gutter, state.activeTracks.length)}px`;
+  dom.trackHeadTip.style.left = `${tipLeft}px`;
   dom.trackHeadTip.textContent = labelModeTitle(state.tipLabelMode);
-  dom.trackHeadCols.replaceChildren(...trackHeaderSpecs(state.activeTracks, gutter).map(spec => {
+  dom.trackHeadCols.replaceChildren(...cols.map(spec => {
     const span = document.createElement('span');
     span.className = 'th-col';
     span.textContent = spec.col;
-    span.title = spec.col;
+    span.title = `${spec.col} (${spec.mode})`;
     span.style.left = `${spec.left}px`;
     span.style.width = `${spec.width}px`;
     return span;
   }));
+}
+
+function drawStripRuns(ctx, colors, first, last, tx, width, stride, offset, cellPad) {
+  let runStart = first, runColor = colors[first];
+  for (let i = first + 1; i <= last; i += 1) {
+    const c = i < last ? colors[i] : null;
+    if (c !== runColor) {
+      ctx.fillStyle = runColor;
+      ctx.fillRect(tx, runStart * stride - offset, width, Math.max(1, (i - runStart) * stride - cellPad));
+      runStart = i;
+      runColor = c;
+    }
+  }
 }
 
 export function drawRectangular(w, h, rectFrame) {
@@ -187,24 +218,65 @@ export function drawRectangular(w, h, rectFrame) {
   ctx.textBaseline = 'middle';
   const activeId = state.focusedTip || (state.cursor >= 0 ? state.matches[state.cursor] : '');
   const activeRow = activeId ? visibleRowForTip(activeId) : null;
-  const trackStripW = 10, trackGap = 2;
-  const stripsTotal = state.trackCache.length * (trackStripW + trackGap);
-  const textX = gutter + 22 + stripsTotal;
+  const { cols: trackCols, tipLeft: textX } = rectTrackLayout(gutter);
   const showLabels = state.tipLabelMode !== LABEL_NONE && stride >= state.labelSize + 2;
   if (state.trackCache.length && first < last) {
     const cellPad = stride >= 3 ? 1 : 0;
     for (let t = 0; t < state.trackCache.length; t += 1) {
-      const tx = gutter + 21 + t * (trackStripW + trackGap);
-      const colors = state.trackCache[t].colors;
-      let runStart = first, runColor = colors[first];
-      for (let i = first + 1; i <= last; i += 1) {
-        const c = i < last ? colors[i] : null;
-        if (c !== runColor) {
-          ctx.fillStyle = runColor;
-          ctx.fillRect(tx, runStart * stride - offset, trackStripW, Math.max(1, (i - runStart) * stride - cellPad));
-          runStart = i;
-          runColor = c;
+      const track = state.trackCache[t];
+      const spec = trackCols[t];
+      const tx = spec.left, tw = spec.width;
+      if (track.mode === 'binary' && stride >= 4) {
+        const box = Math.min(tw - 2, Math.max(3, stride - 3));
+        const bx = tx + (tw - box) * 0.5;
+        for (let i = first; i < last; i += 1) {
+          const b = track.binaries[i];
+          const cy = yOf(i);
+          if (b === true) {
+            ctx.fillStyle = track.colors[i];
+            ctx.fillRect(bx, cy - box * 0.5, box, box);
+          } else if (b === false) {
+            ctx.fillStyle = BINARY_ABSENT_COLOR;
+            ctx.fillRect(bx, cy - box * 0.5, box, box);
+          } else {
+            ctx.fillStyle = MISSING_COLOR;
+            ctx.fillRect(bx, cy - 0.5, box, 1);
+          }
         }
+      } else if (track.mode === 'bar') {
+        const topY = first * stride - offset;
+        const spanH = (last - first) * stride;
+        ctx.fillStyle = '#f4f7fa';
+        ctx.fillRect(tx, topY, tw, spanH);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(tx, topY, 1, spanH);
+        const barH = Math.max(1, stride - (stride >= 4 ? 2 : cellPad));
+        const maxBarW = Math.max(2, tw - 2);
+        for (let i = first; i < last; i += 1) {
+          const v = track.values[i];
+          if (v === null) continue;
+          ctx.fillStyle = track.colors[i];
+          ctx.fillRect(tx + 1, yOf(i) - barH * 0.5, Math.max(1, v * maxBarW), barH);
+        }
+      } else if (track.mode === 'text' && stride >= 11) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(tx, 0, tw, h);
+        ctx.clip();
+        ctx.font = `${Math.min(11, state.labelSize)}px system-ui`;
+        for (let i = first; i < last; i += 1) {
+          const txt = track.texts[i];
+          if (!txt) continue;
+          const cy = yOf(i);
+          ctx.fillStyle = track.colors[i];
+          ctx.fillRect(tx, cy - Math.min(stride - 2, 10) * 0.5, 3, Math.min(stride - 2, 10));
+          ctx.fillStyle = '#17283d';
+          ctx.fillText(txt, tx + 5, cy);
+        }
+        ctx.restore();
+        ctx.font = `${state.labelSize}px system-ui`;
+      } else {
+        drawStripRuns(ctx, track.colors, first, last, tx, tw, stride, offset, cellPad);
       }
     }
   }
