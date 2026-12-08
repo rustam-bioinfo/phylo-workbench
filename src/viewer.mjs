@@ -156,11 +156,9 @@ async function populateColumns(file) {
     const { headers } = previewTableHeaders(text);
     const idSelect = el('id'), variantSelect = el('variant');
     idSelect.replaceChildren(...headers.map(h => new Option(h, h)));
-    variantSelect.replaceChildren(...headers.map(h => new Option(h, h)));
+    variantSelect.replaceChildren(new Option('(none)', ''), ...headers.map(h => new Option(h, h)));
     const defaultId = headers.find(h => /^(id|tip|genome|accession|sample|strain|name)$/i.test(h)) ?? headers[0];
-    const defaultVariant = headers.find(h => h !== defaultId && /^(variant|allele|cluster|lineage|type|group)$/i.test(h))
-      ?? headers.find(h => h !== defaultId)
-      ?? headers[0];
+    const defaultVariant = headers.find(h => h !== defaultId && /^(variant|allele|cluster|lineage|type|group)$/i.test(h)) ?? '';
     idSelect.value = defaultId;
     variantSelect.value = defaultVariant;
   } catch (error) {
@@ -171,17 +169,20 @@ async function populateColumns(file) {
 function renderAudit(annotations) {
   if (!project?.hasMetadata) { auditBtn.hidden = true; return; }
   const summary = el('audit-summary'), body = el('audit-body');
+  const hasVariant = Boolean(project.variantColumn);
+  const totalTips = project.fullLayout?.tips.length ?? project.layout.tips.length;
+  const matchedTips = totalTips - annotations.unmatched.length;
   const groups = [
     ['Unmatched tips', annotations.unmatched],
-    ['Empty variants', annotations.missing],
+    ...(hasVariant ? [['Empty variants', annotations.missing]] : []),
     ['Unused metadata IDs', annotations.unused]
   ];
   const totalIssues = groups.reduce((sum, [, items]) => sum + items.length, 0);
   auditBtn.hidden = false;
   auditBtn.textContent = totalIssues ? `Audit (${totalIssues})` : 'Audit (OK)';
   summary.textContent = totalIssues
-    ? `${totalIssues} items to review across tips and metadata.`
-    : 'All tips matched with non-empty variants.';
+    ? `${matchedTips} / ${totalTips} tips matched. ${totalIssues} items to review across tips and metadata.`
+    : `${matchedTips} / ${totalTips} tips matched.${hasVariant ? ' All tips matched with non-empty variants.' : ''}`;
   body.replaceChildren(...groups.map(([title, items]) => {
     const box = document.createElement('div');
     box.className = 'audit-group';
@@ -1453,7 +1454,7 @@ function tooltipContent(hit, ringIndex) {
   const info = cladeInfo(source);
   const lines = [];
   if (source.node.name) lines.push(['Label', source.node.name]);
-  if (project.hasMetadata && info.top.length) lines.push([project.variantColumn, info.top.join(', ')]);
+  if (project.hasMetadata && project.variantColumn && info.top.length) lines.push([project.variantColumn, info.top.join(', ')]);
   return { title: `${point.collapsedKey ? 'Collapsed clade' : 'Clade'} \u00b7 ${info.count} tips`, lines };
 }
 
@@ -1562,7 +1563,7 @@ function renderInspector(hit) {
       }
       const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([v, n]) => `${v} (${n})`);
       if (none) top.push(`no variant (${none})`);
-      add(`${project.variantColumn} (top)`, top.join(', ') || 'none');
+      if (project.variantColumn) add(`${project.variantColumn} (top)`, top.join(', ') || 'none');
     }
   }
   if (source.node.meta) {
@@ -1885,11 +1886,14 @@ clearPinsButton.onclick = () => {
 };
 function updateStatusReport() {
   if (!project) return;
-  const { layout, annotations, hasMetadata } = project;
+  const { layout, annotations, hasMetadata, variantColumn } = project;
+  const totalTips = project.fullLayout?.tips.length ?? layout.tips.length;
+  const matchedTips = totalTips - annotations.unmatched.length;
   const collapsedNote = collapsedKeys.size ? ` · ${collapsedKeys.size} collapsed` : '';
   const focusNote = isFocused() ? ` · focused (of ${project.fullLayout.tips.length})` : '';
+  const variantNote = variantColumn ? ` · ${annotations.variants.size} variants` : '';
   el('report').textContent = hasMetadata
-    ? `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · ${annotations.variants.size} variants · ${annotations.unmatched.length} unmatched`
+    ? `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · ${matchedTips}/${totalTips} matched${variantNote} · ${annotations.unmatched.length} unmatched`
     : `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · no metadata`;
 }
 el('table').addEventListener('change', event => populateColumns(event.target.files[0]));
@@ -1919,7 +1923,8 @@ el('import').addEventListener('submit', async event => {
       ladderSelect.value = 'none'; rootingSelect.value = 'input'; rootSplit = []; customRootOption.disabled = true;
       rectLengths.checked = lengths.checked = unrootedLengths.checked = true;
       alignTips.checked = polarAlignTips.checked = false; colorBranchesToggle.checked = false;
-      activeTracks = project.hasMetadata ? [variant] : [];
+      const defaultTrack = project.variantColumn || project.metadata.columns[0] || '';
+      activeTracks = project.hasMetadata && defaultTrack ? [defaultTrack] : [];
       pinnedVariants = [];
       tipsById = new Map(project.layout.tips.map(point => [point.node.name, point]));
       viewLayout = collapseLayout(project.layout, collapsedKeys);
@@ -1938,7 +1943,8 @@ el('import').addEventListener('submit', async event => {
       Object.assign(project, attachMetadata(project, tableText, id, variant));
       cladeInfoCache = new WeakMap();
       customColors = new Map();
-      activeTracks = [variant]; pinnedVariants = [];
+      const defaultTrack = project.variantColumn || project.metadata.columns[0] || '';
+      activeTracks = defaultTrack ? [defaultTrack] : []; pinnedVariants = [];
       buildTrackColors(); rebuildTrackCache(); renderTracks(); renderLegend(); renderLabelOptions();
       variantsByTip = new Map([...project.annotations.variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
       selectVariant(''); updateCatalog(); updateTipSearch();
