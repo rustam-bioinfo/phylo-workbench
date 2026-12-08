@@ -1,4 +1,5 @@
 import { sanitizeCustomColors } from './annotations-ui.mjs';
+import { TRACK_MODES } from './palette.mjs';
 
 export const STATE_VERSION = 1;
 
@@ -22,7 +23,7 @@ export function parseState(text) {
   const trackModes = {};
   if (raw.trackModes && typeof raw.trackModes === 'object') {
     for (const [k, v] of Object.entries(raw.trackModes)) {
-      if (v === 'categorical' || v === 'continuous') trackModes[k] = v;
+      if (TRACK_MODES.includes(v)) trackModes[k] = v;
     }
   }
   const trackRamp = ['viridis', 'blues', 'magma'].includes(raw.trackRamp) ? raw.trackRamp : 'viridis';
