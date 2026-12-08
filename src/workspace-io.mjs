@@ -7,7 +7,7 @@ import { serializeState, parseState } from './state.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
 import {
   el, dom, state, polar, unrooted, radialCam, clamp, formatNumber, activeLayout,
-  colorForCell, trackWidthForMode, binaryPresentColor
+  colorForCell, widthForTrack, rampForTrack, binaryPresentColor
 } from './viewer-state.mjs';
 
 export function createWorkspaceIO(deps) {
@@ -31,7 +31,7 @@ export function createWorkspaceIO(deps) {
         groups.push({
           title: col,
           gradient: {
-            stops: rampHexStops(state.trackRamp),
+            stops: rampHexStops(rampForTrack(col)),
             minLabel: formatNumber(mode === 'bar' && stats.min >= 0 ? 0 : stats.min),
             maxLabel: formatNumber(stats.max)
           }
@@ -80,7 +80,7 @@ export function createWorkspaceIO(deps) {
       tracks.push({
         name,
         mode,
-        width: trackWidthForMode(mode),
+        width: widthForTrack(name, mode),
         colorOf: id => colorForCell(name, state.project.metadata.byTip.get(id)?.[name]),
         binaryOf: id => parseBinary(state.project.metadata.byTip.get(id)?.[name]),
         valueOf: id => {

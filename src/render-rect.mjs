@@ -3,7 +3,7 @@ import { supportMarkerStyle } from './branch-style.mjs';
 import { LABEL_NONE, labelModeTitle, headerHeight } from './labels.mjs';
 import { BINARY_ABSENT_COLOR, MISSING_COLOR } from './palette.mjs';
 import {
-  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel, trackWidthForMode
+  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel, widthForTrack
 } from './viewer-state.mjs';
 
 const TRACK_GAP = 3;
@@ -13,7 +13,7 @@ function rectTrackLayout(gutter) {
   const cols = state.activeTracks.map((col, idx) => {
     const cached = state.trackCache[idx];
     const mode = cached?.mode ?? state.trackModes.get(col) ?? 'categorical';
-    const width = cached?.width ?? trackWidthForMode(mode);
+    const width = cached?.width ?? widthForTrack(col, mode);
     const spec = { col, mode, left, width };
     left += width + TRACK_GAP;
     return spec;
@@ -45,7 +45,7 @@ export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
 
 export function renderTrackHeaders(w) {
   const gutter = Math.floor(w * 0.62);
-  const modesKey = state.activeTracks.map(c => `${c}:${state.trackModes.get(c) ?? 'categorical'}`).join('\u0001');
+  const modesKey = state.activeTracks.map(c => `${c}:${state.trackModes.get(c) ?? 'categorical'}:${widthForTrack(c)}`).join('\u0001');
   const key = [w, state.tipLabelMode, modesKey].join('|');
   if (key === state.headKey) return;
   state.headKey = key;

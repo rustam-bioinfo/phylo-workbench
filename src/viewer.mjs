@@ -11,7 +11,7 @@ import { LABEL_NONE, labelsFit } from './labels.mjs';
 import {
   el, dom, state, polar, unrooted, radial, radialCam, clamp,
   activeLayout, isFocused, visibleRowForTip, colorForCell, rebuildBranchColors,
-  trackWidthForMode, polarTrackLayout
+  widthForTrack, polarTrackLayout
 } from './viewer-state.mjs';
 import { createPanelsUI } from './panels-ui.mjs';
 import { download, createInspectorUI } from './inspector-ui.mjs';
@@ -74,6 +74,10 @@ function buildTrackColors() {
   state.trackColors = new Map();
   state.trackStats = new Map();
   state.trackModes = new Map();
+  state.trackRamps = new Map();
+  state.trackWidths = new Map();
+  state.expandedTrack = '';
+  state.trackFilter = '';
   if (!state.project) return;
   for (const col of state.project.metadata.columns) {
     const map = state.project.metadata.valuesByColumn.get(col);
@@ -96,7 +100,7 @@ function rebuildTrackCache() {
   const byTip = state.project.metadata.byTip;
   state.trackCache = state.activeTracks.map(col => {
     const mode = state.trackModes.get(col) ?? 'categorical';
-    const width = trackWidthForMode(mode);
+    const width = widthForTrack(col, mode);
     const stats = state.trackStats.get(col);
     const colors = new Array(rows.length);
     const binaries = mode === 'binary' ? new Array(rows.length) : null;
