@@ -1,8 +1,16 @@
 import { resolveHighlights } from './clade-view.mjs';
-import { assignColors, rampHexStops, MISSING_COLOR } from './palette.mjs';
+import { assignColors, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
 import { LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
-import { el, dom, state, formatNumber, activeLayout, isFocused } from './viewer-state.mjs';
+import { el, dom, state, formatNumber, activeLayout, isFocused, binaryPresentColor } from './viewer-state.mjs';
+
+const MODE_OPTIONS = [
+  ['categorical', 'Strip'],
+  ['binary', 'Binary'],
+  ['continuous', 'Heatmap'],
+  ['bar', 'Bar'],
+  ['text', 'Text']
+];
 
 export function createPanelsUI(deps) {
   const { rebuildTrackCache, schedule, inspect } = deps;
@@ -90,8 +98,11 @@ export function createPanelsUI(deps) {
       return;
     }
     const nodes = [];
-    const hasContinuous = state.activeTracks.some(col => state.trackModes.get(col) === 'continuous');
-    if (hasContinuous) {
+    const hasRamp = state.activeTracks.some(col => {
+      const m = state.trackModes.get(col);
+      return m === 'continuous' || m === 'bar';
+    });
+    if (hasRamp) {
       const rampField = document.createElement('label');
       rampField.className = 'field';
       rampField.textContent = 'Continuous ramp';
@@ -130,22 +141,24 @@ export function createPanelsUI(deps) {
       };
       label.append(cb, col);
       row.append(label);
-      if (state.trackStats.get(col)?.isNumeric) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        const isCont = state.trackModes.get(col) === 'continuous';
-        btn.textContent = isCont ? 'Num' : 'Cat';
-        btn.title = 'Toggle Continuous / Categorical scale';
-        btn.style.cssText = 'padding:1px 6px;font-size:11px;';
-        btn.onclick = () => {
-          state.trackModes.set(col, isCont ? 'categorical' : 'continuous');
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
-        };
-        row.append(btn);
+      const stats = state.trackStats.get(col);
+      const modeSel = document.createElement('select');
+      modeSel.title = 'Track encoding';
+      modeSel.style.cssText = 'padding:1px 4px;font-size:11px;max-width:78px;';
+      for (const [val, text] of MODE_OPTIONS) {
+        if ((val === 'continuous' || val === 'bar') && !stats?.isNumeric) continue;
+        modeSel.append(new Option(text, val));
       }
+      const currentMode = state.trackModes.get(col) ?? 'categorical';
+      modeSel.value = currentMode;
+      modeSel.onchange = () => {
+        state.trackModes.set(col, modeSel.value);
+        rebuildTrackCache();
+        renderTracks();
+        renderLegend();
+        schedule();
+      };
+      row.append(modeSel);
       nodes.push(row);
     }
     dom.trackList.replaceChildren(...nodes);
@@ -219,6 +232,7 @@ export function createPanelsUI(deps) {
       }
     }
     for (const col of state.activeTracks) {
+      const mode = state.trackModes.get(col) ?? 'categorical';
       const head = document.createElement('div');
       head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;font-weight:600;';
       const title = document.createElement('span');
@@ -238,18 +252,46 @@ export function createPanelsUI(deps) {
         head.append(reset);
       }
       nodes.push(head);
-      if (state.trackModes.get(col) === 'continuous') {
+      if (mode === 'continuous' || mode === 'bar') {
         const stats = state.trackStats.get(col);
         const bar = document.createElement('div');
         bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(state.trackRamp).join(',')});`;
         const ticks = document.createElement('div');
         ticks.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;color:#52677d;';
         const minSpan = document.createElement('span');
-        minSpan.textContent = formatNumber(stats.min);
+        minSpan.textContent = formatNumber(mode === 'bar' && stats.min >= 0 ? 0 : stats.min);
         const maxSpan = document.createElement('span');
         maxSpan.textContent = formatNumber(stats.max);
         ticks.append(minSpan, maxSpan);
         nodes.push(bar, ticks);
+      } else if (mode === 'binary') {
+        const presentRow = document.createElement('div');
+        presentRow.className = 'legend-item';
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.value = binaryPresentColor(col);
+        picker.title = `Change present color for ${col}`;
+        picker.style.cssText = 'width:15px;height:15px;padding:0;border:0;background:transparent;cursor:pointer;flex:none;';
+        picker.onchange = () => {
+          let map = state.customColors.get(col);
+          if (!map) { map = new Map(); state.customColors.set(col, map); }
+          map.set('present', picker.value.toLowerCase());
+          rebuildTrackCache();
+          renderLegend();
+          schedule();
+        };
+        const pLabel = document.createElement('span');
+        pLabel.textContent = 'Present';
+        presentRow.append(picker, pLabel);
+        const absentRow = document.createElement('div');
+        absentRow.className = 'legend-item';
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = BINARY_ABSENT_COLOR;
+        const aLabel = document.createElement('span');
+        aLabel.textContent = 'Absent';
+        absentRow.append(sw, aLabel);
+        nodes.push(presentRow, absentRow);
       } else {
         const colorMap = state.trackColors.get(col) ?? new Map();
         let count = 0;

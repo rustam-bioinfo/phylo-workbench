@@ -5,12 +5,12 @@ import { unrootedGeometry } from './unrooted.mjs';
 import { findTips } from './tip-search.mjs';
 import { ladderize, midpointRoot, rerootAtSplit } from './tree-ops.mjs';
 import { collapseLayout, focusLayout, resolveHighlights } from './clade-view.mjs';
-import { assignColors, analyzeNumericColumn, MISSING_COLOR } from './palette.mjs';
+import { assignColors, analyzeColumn, parseBinary, parseNumeric, MISSING_COLOR } from './palette.mjs';
 import { cladeTipIds } from './export.mjs';
 import { LABEL_NONE, labelsFit } from './labels.mjs';
 import {
   el, dom, state, polar, unrooted, radial, radialCam, clamp,
-  activeLayout, isFocused, visibleRowForTip, colorForCell, rebuildBranchColors
+  activeLayout, isFocused, visibleRowForTip, colorForCell, rebuildBranchColors, trackWidthForMode
 } from './viewer-state.mjs';
 import { createPanelsUI } from './panels-ui.mjs';
 import { download, createInspectorUI } from './inspector-ui.mjs';
@@ -80,20 +80,27 @@ function buildTrackColors() {
     state.trackColors.set(col, assignColors(sorted));
     const values = [];
     for (const row of state.project.metadata.byTip.values()) values.push(row[col]);
-    const stats = analyzeNumericColumn(values);
+    const stats = analyzeColumn(values);
     state.trackStats.set(col, stats);
-    state.trackModes.set(col, stats.isNumeric ? 'continuous' : 'categorical');
+    state.trackModes.set(col, stats.defaultMode);
   }
 }
 
 function rebuildTrackCache() {
   state.circularTrackSprite = null;
+  state.headKey = '';
   const layout = activeLayout();
   if (!state.project || !layout || !state.activeTracks.length) { state.trackCache = []; rebuildBranchColors(); return; }
   const rows = layout.tips;
   const byTip = state.project.metadata.byTip;
   state.trackCache = state.activeTracks.map(col => {
+    const mode = state.trackModes.get(col) ?? 'categorical';
+    const width = trackWidthForMode(mode);
+    const stats = state.trackStats.get(col);
     const colors = new Array(rows.length);
+    const binaries = mode === 'binary' ? new Array(rows.length) : null;
+    const values = mode === 'bar' ? new Array(rows.length) : null;
+    const texts = mode === 'text' ? new Array(rows.length) : null;
     const runsByColor = new Map();
     let runColor = null, runStart = 0, runCount = 0;
     const flush = () => {
@@ -102,10 +109,19 @@ function rebuildTrackCache() {
       if (!list) { list = []; runsByColor.set(runColor, list); }
       list.push({ start: runStart, count: runCount });
     };
+    const barMin = stats && stats.min >= 0 ? 0 : (stats?.min ?? 0);
+    const barSpan = stats ? Math.max(0, stats.max - barMin) : 0;
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
-      const color = row.collapsedKey ? MISSING_COLOR : colorForCell(col, byTip.get(row.node.name)?.[col]);
+      const raw = row.collapsedKey ? null : byTip.get(row.node.name)?.[col];
+      const color = row.collapsedKey ? MISSING_COLOR : colorForCell(col, raw);
       colors[i] = color;
+      if (binaries) binaries[i] = row.collapsedKey ? null : parseBinary(raw);
+      if (values) {
+        const n = row.collapsedKey ? null : parseNumeric(raw);
+        values[i] = n === null ? null : (barSpan > 0 ? clamp((n - barMin) / barSpan, 0, 1) : 0.5);
+      }
+      if (texts) texts[i] = row.collapsedKey || raw == null ? '' : String(raw).trim();
       if (color === runColor) {
         runCount += 1;
       } else {
@@ -116,7 +132,7 @@ function rebuildTrackCache() {
       }
     }
     flush();
-    return { col, colors, runsByColor };
+    return { col, mode, width, colors, runsByColor, binaries, values, texts };
   });
   rebuildBranchColors();
 }

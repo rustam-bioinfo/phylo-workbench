@@ -1,5 +1,7 @@
 import { computeBranchColors } from './branch-style.mjs';
-import { continuousColor, MISSING_COLOR } from './palette.mjs';
+import {
+  continuousColor, parseBinary, MISSING_COLOR, BINARY_PRESENT_COLOR, BINARY_ABSENT_COLOR
+} from './palette.mjs';
 import { LABEL_ID_VARIANT, LABEL_NONE, tipLabelText } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
 
@@ -126,6 +128,17 @@ export const formatNumber = n => String(Number(n.toPrecision(6)));
 export const activeLayout = () => state.viewLayout ?? state.project?.layout ?? null;
 export const isFocused = () => Boolean(state.project?.fullLayout && state.project.layout !== state.project.fullLayout);
 
+export function trackWidthForMode(mode) {
+  if (mode === 'binary') return 10;
+  if (mode === 'bar') return 44;
+  if (mode === 'text') return 56;
+  return 14;
+}
+
+export function binaryPresentColor(col) {
+  return state.customColors.get(col)?.get('present') ?? BINARY_PRESENT_COLOR;
+}
+
 export function visibleRowForTip(id) {
   const tip = state.tipsById.get(id);
   if (!tip) return null;
@@ -144,7 +157,14 @@ export function tipLabel(p) {
 
 export function colorForCell(col, rawValue) {
   if (rawValue == null || rawValue === '') return MISSING_COLOR;
-  if (state.trackModes.get(col) === 'continuous') {
+  const mode = state.trackModes.get(col);
+  if (mode === 'binary') {
+    const b = parseBinary(rawValue);
+    if (b === true) return binaryPresentColor(col);
+    if (b === false) return BINARY_ABSENT_COLOR;
+    return MISSING_COLOR;
+  }
+  if (mode === 'continuous' || mode === 'bar') {
     const stats = state.trackStats.get(col);
     if (stats) return continuousColor(rawValue, stats.min, stats.max, state.trackRamp);
   }
