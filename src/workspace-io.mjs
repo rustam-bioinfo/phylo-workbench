@@ -1,10 +1,13 @@
 import { rerootAtSplit } from './tree-ops.mjs';
-import { rampHexStops, MISSING_COLOR, OTHER_COLOR } from './palette.mjs';
+import {
+  rampHexStops, parseBinary, parseNumeric, MISSING_COLOR, OTHER_COLOR, BINARY_ABSENT_COLOR
+} from './palette.mjs';
 import { buildSvg } from './svg-export.mjs';
 import { serializeState, parseState } from './state.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
 import {
-  el, dom, state, polar, unrooted, radialCam, formatNumber, activeLayout, colorForCell
+  el, dom, state, polar, unrooted, radialCam, clamp, formatNumber, activeLayout,
+  colorForCell, trackWidthForMode, binaryPresentColor
 } from './viewer-state.mjs';
 
 export function createWorkspaceIO(deps) {
@@ -22,15 +25,25 @@ export function createWorkspaceIO(deps) {
       });
     }
     for (const col of state.activeTracks) {
-      if (state.trackModes.get(col) === 'continuous') {
+      const mode = state.trackModes.get(col) ?? 'categorical';
+      if (mode === 'continuous' || mode === 'bar') {
         const stats = state.trackStats.get(col);
         groups.push({
           title: col,
           gradient: {
             stops: rampHexStops(state.trackRamp),
-            minLabel: formatNumber(stats.min),
+            minLabel: formatNumber(mode === 'bar' && stats.min >= 0 ? 0 : stats.min),
             maxLabel: formatNumber(stats.max)
           }
+        });
+      } else if (mode === 'binary') {
+        groups.push({
+          title: col,
+          items: [
+            { label: 'Present', color: binaryPresentColor(col) },
+            { label: 'Absent', color: BINARY_ABSENT_COLOR },
+            { label: 'missing', color: MISSING_COLOR }
+          ]
         });
       } else {
         const entries = [...(state.trackColors.get(col) ?? new Map())];
@@ -51,6 +64,8 @@ export function createWorkspaceIO(deps) {
     if (state.pinnedVariants.length && state.pinColorMap) {
       tracks.push({
         name: 'Pinned variants',
+        mode: 'categorical',
+        width: 10,
         colorOf: id => {
           const v = state.variantsByTip.get(id);
           return v && state.pinColorMap.has(v) ? state.pinColorMap.get(v) : MISSING_COLOR;
@@ -58,9 +73,24 @@ export function createWorkspaceIO(deps) {
       });
     }
     for (const name of state.activeTracks) {
+      const mode = state.trackModes.get(name) ?? 'categorical';
+      const stats = state.trackStats.get(name);
+      const barMin = stats && stats.min >= 0 ? 0 : (stats?.min ?? 0);
+      const barSpan = stats ? Math.max(0, stats.max - barMin) : 0;
       tracks.push({
         name,
-        colorOf: id => colorForCell(name, state.project.metadata.byTip.get(id)?.[name])
+        mode,
+        width: trackWidthForMode(mode),
+        colorOf: id => colorForCell(name, state.project.metadata.byTip.get(id)?.[name]),
+        binaryOf: id => parseBinary(state.project.metadata.byTip.get(id)?.[name]),
+        valueOf: id => {
+          const n = parseNumeric(state.project.metadata.byTip.get(id)?.[name]);
+          return n === null ? null : (barSpan > 0 ? clamp((n - barMin) / barSpan, 0, 1) : 0.5);
+        },
+        textOf: id => {
+          const raw = state.project.metadata.byTip.get(id)?.[name];
+          return raw == null ? '' : String(raw).trim();
+        }
       });
     }
     return tracks;
@@ -131,7 +161,10 @@ export function createWorkspaceIO(deps) {
     const known = new Set(state.project.metadata.columns);
     state.activeTracks = s.tracks.filter(col => known.has(col));
     for (const [col, mode] of Object.entries(s.trackModes)) {
-      if (known.has(col) && (mode === 'categorical' || state.trackStats.get(col)?.isNumeric)) state.trackModes.set(col, mode);
+      const numericOnly = mode === 'continuous' || mode === 'bar';
+      if (known.has(col) && (!numericOnly || state.trackStats.get(col)?.isNumeric)) {
+        state.trackModes.set(col, mode);
+      }
     }
     state.trackRamp = s.trackRamp;
     state.customColors = new Map();
