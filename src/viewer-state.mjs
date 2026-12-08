@@ -98,7 +98,11 @@ export const state = {
   customColors: new Map(),
   trackStats: new Map(),
   trackModes: new Map(),
+  trackRamps: new Map(),
+  trackWidths: new Map(),
   trackRamp: 'viridis',
+  expandedTrack: '',
+  trackFilter: '',
   trackCache: [],
   cladeHighlights: new Map(),
   resolvedHighlights: [],
@@ -133,6 +137,14 @@ export function trackWidthForMode(mode) {
   if (mode === 'bar') return 44;
   if (mode === 'text') return 56;
   return 14;
+}
+
+export function rampForTrack(col) {
+  return state.trackRamps.get(col) ?? state.trackRamp;
+}
+
+export function widthForTrack(col, mode) {
+  return state.trackWidths.get(col) ?? trackWidthForMode(mode ?? state.trackModes.get(col) ?? 'categorical');
 }
 
 export function polarTrackLayout(startRadius) {
@@ -180,7 +192,7 @@ export function colorForCell(col, rawValue) {
   }
   if (mode === 'continuous' || mode === 'bar') {
     const stats = state.trackStats.get(col);
-    if (stats) return continuousColor(rawValue, stats.min, stats.max, state.trackRamp);
+    if (stats) return continuousColor(rawValue, stats.min, stats.max, rampForTrack(col));
   }
   return resolveCategoryColor(col, rawValue, state.trackColors, state.customColors, MISSING_COLOR);
 }
