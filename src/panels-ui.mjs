@@ -2,9 +2,10 @@ import { resolveHighlights } from './clade-view.mjs';
 import { assignColors, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
 import { LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
+import { createColumnTrack, createMatrixTrack, defaultTrackWidth } from './tracks.mjs';
 import {
   el, dom, state, formatNumber, activeLayout, isFocused,
-  binaryPresentColor, rampForTrack, widthForTrack
+  effectiveTrackSpecs, flatActiveTracks
 } from './viewer-state.mjs';
 
 const MODE_OPTIONS = [
@@ -15,6 +16,8 @@ const MODE_OPTIONS = [
   ['text', 'Text']
 ];
 
+const MODE_LABELS = Object.fromEntries(MODE_OPTIONS);
+
 const RAMP_OPTIONS = [
   ['viridis', 'Viridis'],
   ['blues', 'Blues'],
@@ -23,6 +26,42 @@ const RAMP_OPTIONS = [
 
 export function createPanelsUI(deps) {
   const { rebuildTrackCache, schedule, inspect } = deps;
+  const checkedColumns = new Set();
+  let catFilter = '';
+  let dragTrackId = '';
+
+  function ensureTrackSpecs() {
+    if (!state.trackSpecs.length && state.activeTracks.length) {
+      state.trackSpecs = effectiveTrackSpecs();
+    }
+    return state.trackSpecs;
+  }
+
+  function syncLegacyFromSpecs() {
+    const flat = flatActiveTracks();
+    state.activeTracks = flat.map(s => s.column);
+    for (const s of flat) {
+      state.trackModes.set(s.column, s.mode);
+      state.trackWidths.set(s.column, s.width);
+      state.trackRamps.set(s.column, s.style.ramp);
+      if (s.mode === 'binary') {
+        let map = state.customColors.get(s.column);
+        if (!map) { map = new Map(); state.customColors.set(s.column, map); }
+        map.set('present', s.style.presentColor);
+      } else if (s.style.customColors) {
+        const entries = Object.entries(s.style.customColors);
+        if (entries.length) state.customColors.set(s.column, new Map(entries));
+      }
+    }
+  }
+
+  function commitTracks({ rerender = true } = {}) {
+    syncLegacyFromSpecs();
+    rebuildTrackCache();
+    if (rerender) renderTracks();
+    renderLegend();
+    schedule();
+  }
 
   function renderLabelOptions() {
     const cols = state.project?.metadata.columns ?? [];
@@ -98,134 +137,211 @@ export function createPanelsUI(deps) {
     }));
   }
 
-  function buildTrackSettingsDrawer(col, mode) {
-    const drawer = document.createElement('div');
-    drawer.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:8px;background:#f8fafc;border-top:1px solid #d2dce6;';
+  function buildTrackInspector(track) {
+    const box = document.createElement('div');
+    box.className = 'trk-inspector';
 
+    const head = document.createElement('div');
+    head.className = 'trk-insp-head';
+    const title = document.createElement('span');
+    title.textContent = track.kind === 'matrix'
+      ? `Matrix: ${track.label} (${track.columns.length})`
+      : `Track: ${track.column}`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'trk-mini-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.onclick = () => {
+      state.selectedTrackId = '';
+      renderTracks();
+    };
+    head.append(title, closeBtn);
+    box.append(head);
+
+    const labelRow = document.createElement('label');
+    labelRow.className = 'trk-insp-row';
+    labelRow.textContent = 'Label';
+    const labelInput = document.createElement('input');
+    labelInput.type = 'text';
+    labelInput.value = track.label;
+    labelInput.onchange = () => {
+      track.label = labelInput.value.trim().slice(0, 80) || (track.kind === 'matrix' ? 'Matrix' : track.column);
+      commitTracks();
+    };
+    labelRow.append(labelInput);
+    box.append(labelRow);
+
+    const modeRow = document.createElement('label');
+    modeRow.className = 'trk-insp-row';
+    modeRow.textContent = 'Encoding';
+    const modeSel = document.createElement('select');
+    const options = track.kind === 'matrix'
+      ? [['binary', 'Binary'], ['continuous', 'Heatmap']]
+      : MODE_OPTIONS.filter(([val]) => {
+        if (val === 'continuous' || val === 'bar') return Boolean(state.trackStats.get(track.column)?.isNumeric);
+        return true;
+      });
+    for (const [val, text] of options) modeSel.append(new Option(text, val));
+    modeSel.value = track.mode;
+    modeSel.onchange = () => {
+      track.mode = modeSel.value;
+      if (track.kind === 'column') track.width = defaultTrackWidth(track.mode);
+      commitTracks();
+    };
+    modeRow.append(modeSel);
+    box.append(modeRow);
+
+    const isMatrix = track.kind === 'matrix';
     const widthRow = document.createElement('label');
-    widthRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;';
-    const widthVal = widthForTrack(col, mode);
+    widthRow.className = 'trk-insp-row';
+    const curW = isMatrix ? track.cellWidth : track.width;
     const widthLabel = document.createElement('span');
-    widthLabel.textContent = `Width: ${widthVal}px`;
+    widthLabel.textContent = isMatrix ? `Cell: ${curW}px` : `Width: ${curW}px`;
     const widthInput = document.createElement('input');
     widthInput.type = 'range';
     widthInput.min = '6';
-    widthInput.max = '120';
-    widthInput.step = '2';
-    widthInput.value = String(widthVal);
-    widthInput.style.cssText = 'flex:1;margin:0;';
+    widthInput.max = isMatrix ? '48' : '120';
+    widthInput.step = '1';
+    widthInput.value = String(curW);
     widthInput.oninput = () => {
-      state.trackWidths.set(col, Number(widthInput.value));
-      widthLabel.textContent = `Width: ${widthInput.value}px`;
-      rebuildTrackCache();
-      schedule();
+      const next = Number(widthInput.value);
+      if (isMatrix) track.cellWidth = next;
+      else track.width = next;
+      widthLabel.textContent = isMatrix ? `Cell: ${next}px` : `Width: ${next}px`;
+      commitTracks({ rerender: false });
     };
     widthRow.append(widthLabel, widthInput);
-    drawer.append(widthRow);
+    box.append(widthRow);
 
-    if (mode === 'continuous' || mode === 'bar') {
+    const gapRow = document.createElement('label');
+    gapRow.className = 'trk-insp-row';
+    const gapLabel = document.createElement('span');
+    gapLabel.textContent = `Gap: ${track.gapAfter}px`;
+    const gapInput = document.createElement('input');
+    gapInput.type = 'range';
+    gapInput.min = '0';
+    gapInput.max = '24';
+    gapInput.step = '1';
+    gapInput.value = String(track.gapAfter);
+    gapInput.oninput = () => {
+      track.gapAfter = Number(gapInput.value);
+      gapLabel.textContent = `Gap: ${track.gapAfter}px`;
+      commitTracks({ rerender: false });
+    };
+    gapRow.append(gapLabel, gapInput);
+    box.append(gapRow);
+
+    if (track.mode === 'continuous' || track.mode === 'bar') {
       const rampRow = document.createElement('label');
-      rampRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;';
+      rampRow.className = 'trk-insp-row';
       rampRow.textContent = 'Color ramp';
-      const sel = document.createElement('select');
-      sel.style.cssText = 'padding:2px 4px;font-size:11px;';
-      for (const [val, label] of RAMP_OPTIONS) sel.append(new Option(label, val));
-      sel.value = rampForTrack(col);
-      sel.onchange = () => {
-        state.trackRamps.set(col, sel.value);
-        rebuildTrackCache();
-        renderLegend();
-        schedule();
+      const rampSel = document.createElement('select');
+      for (const [val, text] of RAMP_OPTIONS) rampSel.append(new Option(text, val));
+      rampSel.value = track.style.ramp;
+      const preview = document.createElement('div');
+      preview.className = 'trk-ramp-preview';
+      preview.style.background = `linear-gradient(90deg, ${rampHexStops(track.style.ramp).join(',')})`;
+      rampSel.onchange = () => {
+        track.style.ramp = rampSel.value;
+        preview.style.background = `linear-gradient(90deg, ${rampHexStops(track.style.ramp).join(',')})`;
+        commitTracks({ rerender: false });
       };
-      rampRow.append(sel);
-      drawer.append(rampRow);
-    } else if (mode === 'binary') {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;';
-      const left = document.createElement('label');
-      left.style.cssText = 'display:flex;align-items:center;gap:6px;';
-      const picker = document.createElement('input');
-      picker.type = 'color';
-      picker.value = binaryPresentColor(col);
-      picker.style.cssText = 'width:18px;height:18px;padding:0;border:0;background:transparent;cursor:pointer;';
-      picker.onchange = () => {
-        let map = state.customColors.get(col);
-        if (!map) { map = new Map(); state.customColors.set(col, map); }
-        map.set('present', picker.value.toLowerCase());
-        rebuildTrackCache();
-        renderLegend();
-        schedule();
+      rampRow.append(rampSel);
+      box.append(rampRow, preview);
+    } else if (track.mode === 'binary') {
+      const presRow = document.createElement('label');
+      presRow.className = 'trk-insp-row';
+      presRow.textContent = 'Present color';
+      const presPicker = document.createElement('input');
+      presPicker.type = 'color';
+      presPicker.className = 'trk-color-input';
+      presPicker.value = track.style.presentColor;
+      presPicker.onchange = () => {
+        track.style.presentColor = presPicker.value.toLowerCase();
+        commitTracks({ rerender: false });
       };
-      left.append(picker, 'Present color');
-      row.append(left);
-      if (state.customColors.get(col)?.has('present')) {
-        const reset = document.createElement('button');
-        reset.type = 'button';
-        reset.textContent = 'Reset';
-        reset.style.cssText = 'padding:1px 6px;font-size:10px;';
-        reset.onclick = () => {
-          state.customColors.delete(col);
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
-        };
-        row.append(reset);
-      }
-      drawer.append(row);
-    } else {
-      const colorMap = state.trackColors.get(col) ?? new Map();
-      const colorHead = document.createElement('div');
-      colorHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#52677d;';
+      presRow.append(presPicker);
+      box.append(presRow);
+
+      const absRow = document.createElement('label');
+      absRow.className = 'trk-insp-row';
+      absRow.textContent = 'Absent color';
+      const absPicker = document.createElement('input');
+      absPicker.type = 'color';
+      absPicker.className = 'trk-color-input';
+      absPicker.value = track.style.absentColor ?? BINARY_ABSENT_COLOR;
+      absPicker.onchange = () => {
+        track.style.absentColor = absPicker.value.toLowerCase();
+        commitTracks({ rerender: false });
+      };
+      absRow.append(absPicker);
+      box.append(absRow);
+    } else if (track.kind === 'column') {
+      const colorMap = state.trackColors.get(track.column) ?? new Map();
+      const catHead = document.createElement('div');
+      catHead.className = 'trk-insp-row';
       const cTitle = document.createElement('span');
-      cTitle.textContent = 'Category colors';
-      colorHead.append(cTitle);
-      if (state.customColors.get(col)?.size) {
+      cTitle.textContent = `Categories (${colorMap.size})`;
+      catHead.append(cTitle);
+      if (Object.keys(track.style.customColors).length) {
         const reset = document.createElement('button');
         reset.type = 'button';
+        reset.className = 'trk-mini-btn';
         reset.textContent = 'Reset colors';
-        reset.style.cssText = 'padding:1px 6px;font-size:10px;';
         reset.onclick = () => {
-          state.customColors.delete(col);
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
+          track.style.customColors = {};
+          state.customColors.delete(track.column);
+          commitTracks();
         };
-        colorHead.append(reset);
+        catHead.append(reset);
       }
-      drawer.append(colorHead);
-      const grid = document.createElement('div');
-      grid.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto;';
-      let count = 0;
-      for (const [val] of colorMap) {
-        if (count >= 10) break;
-        const currentColor = resolveCategoryColor(col, val, state.trackColors, state.customColors, MISSING_COLOR);
-        const item = document.createElement('label');
-        item.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11px;';
-        const picker = document.createElement('input');
-        picker.type = 'color';
-        picker.value = currentColor;
-        picker.style.cssText = 'width:15px;height:15px;padding:0;border:0;background:transparent;cursor:pointer;flex:none;';
-        picker.onchange = () => {
-          let map = state.customColors.get(col);
-          if (!map) { map = new Map(); state.customColors.set(col, map); }
-          map.set(val, picker.value.toLowerCase());
-          rebuildTrackCache();
-          renderLegend();
-          schedule();
-        };
-        const txt = document.createElement('span');
-        txt.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        txt.textContent = val;
-        item.append(picker, txt);
-        grid.append(item);
-        count += 1;
-      }
-      drawer.append(grid);
+      box.append(catHead);
+
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.className = 'trk-cat-search';
+      search.placeholder = 'Filter categories...';
+      search.value = catFilter;
+
+      const list = document.createElement('div');
+      list.className = 'trk-cat-list';
+
+      const fillCats = () => {
+        const q = catFilter.trim().toLowerCase();
+        const items = [];
+        for (const [val] of colorMap) {
+          if (q && !val.toLowerCase().includes(q)) continue;
+          if (items.length >= 40) break;
+          const cur = track.style.customColors[val]
+            ?? resolveCategoryColor(track.column, val, state.trackColors, state.customColors, MISSING_COLOR);
+          const item = document.createElement('label');
+          item.className = 'trk-cat-item';
+          const picker = document.createElement('input');
+          picker.type = 'color';
+          picker.className = 'trk-color-input';
+          picker.value = cur;
+          picker.onchange = () => {
+            track.style.customColors[val] = picker.value.toLowerCase();
+            commitTracks({ rerender: false });
+          };
+          const txt = document.createElement('span');
+          txt.className = 'trk-cat-label';
+          txt.textContent = val;
+          item.append(picker, txt);
+          items.push(item);
+        }
+        list.replaceChildren(...items);
+      };
+
+      search.oninput = () => {
+        catFilter = search.value;
+        fillCats();
+      };
+      fillCats();
+      box.append(search, list);
     }
 
-    return drawer;
+    return box;
   }
 
   function renderTracks() {
@@ -237,172 +353,204 @@ export function createPanelsUI(deps) {
       return;
     }
 
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+    const specs = ensureTrackSpecs();
+    const usedCols = new Set(specs.flatMap(t => (t.kind === 'matrix' ? t.columns : [t.column])));
 
-    // Section 1: Active tracks (ordered)
+    const wrap = document.createElement('div');
+    wrap.className = 'trk-wrap';
+
+    // Section 1: Active tracks
     const activeSec = document.createElement('div');
-    activeSec.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+    activeSec.className = 'trk-sec';
     const activeHead = document.createElement('div');
-    activeHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:#52677d;text-transform:uppercase;letter-spacing:0.04em;';
+    activeHead.className = 'trk-sec-head';
     const activeTitle = document.createElement('span');
-    activeTitle.textContent = `Active (${state.activeTracks.length})`;
+    activeTitle.textContent = `Active (${specs.length})`;
     activeHead.append(activeTitle);
-    if (state.activeTracks.length) {
+    if (specs.length) {
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
+      clearBtn.className = 'trk-mini-btn';
       clearBtn.textContent = 'Clear all';
-      clearBtn.style.cssText = 'padding:1px 6px;font-size:10px;text-transform:none;letter-spacing:0;';
       clearBtn.onclick = () => {
-        state.activeTracks = [];
-        state.expandedTrack = '';
-        rebuildTrackCache();
-        renderTracks();
-        renderLegend();
-        schedule();
+        state.trackSpecs = [];
+        state.selectedTrackId = '';
+        commitTracks();
       };
       activeHead.append(clearBtn);
     }
     activeSec.append(activeHead);
 
-    if (!state.activeTracks.length) {
+    if (!specs.length) {
       const none = document.createElement('p');
       none.className = 'muted';
       none.textContent = 'No active tracks. Add columns below.';
       activeSec.append(none);
     } else {
-      state.activeTracks.forEach((col, idx) => {
-        const mode = state.trackModes.get(col) ?? 'categorical';
-        const stats = state.trackStats.get(col);
-        const card = document.createElement('div');
-        card.style.cssText = 'background:#ffffff;border:1px solid #d2dce6;border-radius:6px;overflow:hidden;';
+      const list = document.createElement('div');
+      list.className = 'trk-list';
+      specs.forEach((track, idx) => {
+        const row = document.createElement('div');
+        row.className = 'trk-row';
+        if (state.selectedTrackId === track.id) row.classList.add('selected');
+        if (track.visible === false) row.classList.add('hidden-trk');
+        row.draggable = true;
 
-        const top = document.createElement('div');
-        top.style.cssText = 'display:flex;align-items:center;gap:4px;padding:5px 6px;';
+        row.ondragstart = event => {
+          dragTrackId = track.id;
+          event.dataTransfer.effectAllowed = 'move';
+        };
+        row.ondragover = event => {
+          event.preventDefault();
+          row.classList.add('drag-over');
+        };
+        row.ondragleave = () => row.classList.remove('drag-over');
+        row.ondrop = event => {
+          event.preventDefault();
+          row.classList.remove('drag-over');
+          if (!dragTrackId || dragTrackId === track.id) return;
+          const from = specs.findIndex(t => t.id === dragTrackId);
+          if (from < 0) return;
+          const [moved] = specs.splice(from, 1);
+          specs.splice(idx, 0, moved);
+          dragTrackId = '';
+          commitTracks();
+        };
+
+        row.onclick = () => {
+          state.selectedTrackId = state.selectedTrackId === track.id ? '' : track.id;
+          catFilter = '';
+          renderTracks();
+        };
+
+        const handle = document.createElement('span');
+        handle.className = 'trk-handle';
+        handle.textContent = '\u22ee\u22ee';
+        handle.title = 'Drag to reorder';
+
         const name = document.createElement('span');
-        name.textContent = col;
-        name.title = col;
-        name.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:500;';
+        name.className = 'trk-name';
+        name.textContent = track.label;
+        name.title = track.kind === 'matrix' ? track.columns.join(', ') : track.column;
 
-        const modeSel = document.createElement('select');
-        modeSel.title = 'Track encoding';
-        modeSel.style.cssText = 'padding:1px 3px;font-size:11px;max-width:74px;';
-        for (const [val, text] of MODE_OPTIONS) {
-          if ((val === 'continuous' || val === 'bar') && !stats?.isNumeric) continue;
-          modeSel.append(new Option(text, val));
-        }
-        modeSel.value = mode;
-        modeSel.onchange = () => {
-          state.trackModes.set(col, modeSel.value);
-          state.trackWidths.delete(col);
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
+        const badge = document.createElement('span');
+        badge.className = 'trk-badge';
+        badge.textContent = track.kind === 'matrix'
+          ? `Matrix (${track.columns.length})`
+          : (MODE_LABELS[track.mode] ?? track.mode);
+
+        const visBtn = document.createElement('button');
+        visBtn.type = 'button';
+        visBtn.className = 'trk-icon-btn';
+        visBtn.textContent = track.visible === false ? 'Show' : 'Hide';
+        visBtn.title = track.visible === false ? 'Show track' : 'Hide track';
+        visBtn.onclick = event => {
+          event.stopPropagation();
+          track.visible = track.visible === false;
+          commitTracks();
         };
 
-        const up = document.createElement('button');
-        up.type = 'button';
-        up.textContent = '\u2191';
-        up.title = 'Move up (left / inner)';
-        up.disabled = idx === 0;
-        up.style.cssText = 'padding:1px 4px;font-size:11px;';
-        up.onclick = () => {
-          [state.activeTracks[idx - 1], state.activeTracks[idx]] = [state.activeTracks[idx], state.activeTracks[idx - 1]];
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'trk-icon-btn';
+        delBtn.textContent = '\u00d7';
+        delBtn.title = 'Remove track';
+        delBtn.onclick = event => {
+          event.stopPropagation();
+          state.trackSpecs = specs.filter(t => t.id !== track.id);
+          if (state.selectedTrackId === track.id) state.selectedTrackId = '';
+          commitTracks();
         };
 
-        const down = document.createElement('button');
-        down.type = 'button';
-        down.textContent = '\u2193';
-        down.title = 'Move down (right / outer)';
-        down.disabled = idx === state.activeTracks.length - 1;
-        down.style.cssText = 'padding:1px 4px;font-size:11px;';
-        down.onclick = () => {
-          [state.activeTracks[idx + 1], state.activeTracks[idx]] = [state.activeTracks[idx], state.activeTracks[idx + 1]];
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
-        };
-
-        const edit = document.createElement('button');
-        edit.type = 'button';
-        const isOpen = state.expandedTrack === col;
-        edit.textContent = isOpen ? 'Done' : 'Edit';
-        edit.style.cssText = 'padding:1px 5px;font-size:10px;';
-        edit.onclick = () => {
-          state.expandedTrack = isOpen ? '' : col;
-          renderTracks();
-        };
-
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.textContent = '\u00d7';
-        del.title = 'Remove track';
-        del.style.cssText = 'padding:1px 5px;font-size:11px;';
-        del.onclick = () => {
-          state.activeTracks = state.activeTracks.filter(c => c !== col);
-          if (state.expandedTrack === col) state.expandedTrack = '';
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
-        };
-
-        top.append(name, modeSel, up, down, edit, del);
-        card.append(top);
-        if (isOpen) card.append(buildTrackSettingsDrawer(col, mode));
-        activeSec.append(card);
+        row.append(handle, name, badge, visBtn, delBtn);
+        list.append(row);
       });
+      activeSec.append(list);
     }
+
+    const selected = specs.find(t => t.id === state.selectedTrackId);
+    if (selected) activeSec.append(buildTrackInspector(selected));
     wrap.append(activeSec);
 
-    // Section 2: Add columns (searchable)
+    // Section 2: Add columns
     const availSec = document.createElement('div');
-    availSec.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid #d2dce6;';
+    availSec.className = 'trk-sec';
     const availHead = document.createElement('div');
-    availHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:#52677d;text-transform:uppercase;letter-spacing:0.04em;';
+    availHead.className = 'trk-sec-head';
     const availTitle = document.createElement('span');
     availTitle.textContent = 'Add columns';
     availHead.append(availTitle);
 
     const inactiveBinary = state.project.metadata.columns.filter(
-      c => !state.activeTracks.includes(c) && state.trackStats.get(c)?.isBinary
+      c => !usedCols.has(c) && state.trackStats.get(c)?.isBinary
     );
-    if (inactiveBinary.length) {
-      const addBin = document.createElement('button');
-      addBin.type = 'button';
-      addBin.textContent = `+ Binary (${inactiveBinary.length})`;
-      addBin.style.cssText = 'padding:1px 6px;font-size:10px;text-transform:none;letter-spacing:0;';
-      addBin.onclick = () => {
-        for (const c of inactiveBinary) {
-          if (!state.activeTracks.includes(c)) state.activeTracks.push(c);
-        }
-        rebuildTrackCache();
-        renderTracks();
-        renderLegend();
-        schedule();
+    if (inactiveBinary.length >= 2) {
+      const addBinMat = document.createElement('button');
+      addBinMat.type = 'button';
+      addBinMat.className = 'trk-mini-btn';
+      addBinMat.textContent = `+ Binary matrix (${inactiveBinary.length})`;
+      addBinMat.onclick = () => {
+        const mat = createMatrixTrack(inactiveBinary, {
+          id: `mat:binary_${Date.now()}`,
+          label: `Binary (${inactiveBinary.length})`,
+          mode: 'binary'
+        });
+        specs.push(mat);
+        state.selectedTrackId = mat.id;
+        checkedColumns.clear();
+        commitTracks();
       };
-      availHead.append(addBin);
+      availHead.append(addBinMat);
     }
     availSec.append(availHead);
 
     const filterInput = document.createElement('input');
     filterInput.type = 'search';
+    filterInput.className = 'trk-add-search';
     filterInput.placeholder = 'Filter columns...';
     filterInput.value = state.trackFilter;
-    filterInput.style.cssText = 'width:100%;padding:4px 6px;border:1px solid #aebed0;border-radius:6px;background:#ffffff;font-size:12px;';
+
+    const batchBar = document.createElement('div');
+    batchBar.className = 'trk-add-bar';
+    batchBar.hidden = checkedColumns.size < 2;
+
     const availList = document.createElement('div');
-    availList.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;';
+    availList.className = 'trk-add-list';
+
+    const updateBatchBar = () => {
+      const cols = [...checkedColumns].filter(c => !usedCols.has(c));
+      if (cols.length < 2) {
+        batchBar.hidden = true;
+        return;
+      }
+      batchBar.hidden = false;
+      const allNumeric = cols.every(c => state.trackStats.get(c)?.isNumeric);
+      const allBinary = cols.every(c => state.trackStats.get(c)?.isBinary);
+      const label = document.createElement('span');
+      label.textContent = `${cols.length} selected`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'trk-mini-btn';
+      btn.textContent = 'Add as Matrix';
+      btn.onclick = () => {
+        const mode = allBinary ? 'binary' : (allNumeric ? 'continuous' : 'binary');
+        const mat = createMatrixTrack(cols, {
+          id: `mat:group_${Date.now()}`,
+          label: `${mode === 'binary' ? 'Binary' : 'Heatmap'} (${cols.length})`,
+          mode
+        });
+        specs.push(mat);
+        state.selectedTrackId = mat.id;
+        checkedColumns.clear();
+        commitTracks();
+      };
+      batchBar.replaceChildren(label, btn);
+    };
 
     const fillAvailable = () => {
       const q = state.trackFilter.trim().toLowerCase();
       const remaining = state.project.metadata.columns.filter(
-        c => !state.activeTracks.includes(c) && (!q || c.toLowerCase().includes(q))
+        c => !usedCols.has(c) && (!q || c.toLowerCase().includes(q))
       );
       if (!remaining.length) {
         const msg = document.createElement('p');
@@ -412,24 +560,46 @@ export function createPanelsUI(deps) {
         return;
       }
       availList.replaceChildren(...remaining.map(col => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;font-size:12px;text-align:left;';
-        const left = document.createElement('span');
-        left.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        left.textContent = `+ ${col}`;
-        const badge = document.createElement('span');
-        badge.style.cssText = 'font-size:10px;color:#52677d;flex:none;';
-        badge.textContent = state.trackModes.get(col) ?? 'categorical';
-        btn.append(left, badge);
-        btn.onclick = () => {
-          state.activeTracks.push(col);
-          rebuildTrackCache();
-          renderTracks();
-          renderLegend();
-          schedule();
+        const item = document.createElement('div');
+        item.className = 'trk-add-item';
+        const lbl = document.createElement('label');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = checkedColumns.has(col);
+        cb.onchange = () => {
+          if (cb.checked) checkedColumns.add(col);
+          else checkedColumns.delete(col);
+          updateBatchBar();
         };
-        return btn;
+        const txt = document.createElement('span');
+        txt.className = 'trk-name';
+        txt.textContent = col;
+        lbl.append(cb, txt);
+
+        const mode = state.trackModes.get(col) ?? 'categorical';
+        const badge = document.createElement('span');
+        badge.className = 'trk-badge';
+        badge.textContent = MODE_LABELS[mode] ?? mode;
+
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'trk-icon-btn';
+        addBtn.textContent = '+';
+        addBtn.title = `Add ${col}`;
+        addBtn.onclick = () => {
+          const trk = createColumnTrack(col, {
+            id: `col:${col}_${Date.now()}`,
+            mode,
+            style: { ramp: state.trackRamp }
+          });
+          specs.push(trk);
+          state.selectedTrackId = trk.id;
+          checkedColumns.delete(col);
+          commitTracks();
+        };
+
+        item.append(lbl, badge, addBtn);
+        return item;
       }));
     };
 
@@ -437,8 +607,9 @@ export function createPanelsUI(deps) {
       state.trackFilter = filterInput.value;
       fillAvailable();
     };
+    updateBatchBar();
     fillAvailable();
-    availSec.append(filterInput, availList);
+    availSec.append(filterInput, batchBar, availList);
     wrap.append(availSec);
 
     dom.trackList.replaceChildren(wrap);
@@ -511,26 +682,32 @@ export function createPanelsUI(deps) {
         nodes.push(row);
       }
     }
-    for (const col of state.activeTracks) {
-      const mode = state.trackModes.get(col) ?? 'categorical';
+    for (const track of effectiveTrackSpecs()) {
+      if (track.visible === false) continue;
       const head = document.createElement('div');
       head.style.cssText = 'margin-top:4px;font-weight:600;';
-      head.textContent = col;
+      head.textContent = track.kind === 'matrix'
+        ? `${track.label} (${track.columns.length})`
+        : track.label;
       nodes.push(head);
-      if (mode === 'continuous' || mode === 'bar') {
+      if (track.mode === 'continuous' || track.mode === 'bar') {
+        const col = track.kind === 'matrix' ? track.columns[0] : track.column;
         const stats = state.trackStats.get(col);
         const bar = document.createElement('div');
-        bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(rampForTrack(col)).join(',')});`;
+        bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(track.style.ramp).join(',')});`;
         const ticks = document.createElement('div');
         ticks.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;color:#52677d;';
         const minSpan = document.createElement('span');
-        minSpan.textContent = formatNumber(mode === 'bar' && stats.min >= 0 ? 0 : stats.min);
+        minSpan.textContent = stats ? formatNumber(track.mode === 'bar' && stats.min >= 0 ? 0 : stats.min) : '0';
         const maxSpan = document.createElement('span');
-        maxSpan.textContent = formatNumber(stats.max);
+        maxSpan.textContent = stats ? formatNumber(stats.max) : '1';
         ticks.append(minSpan, maxSpan);
         nodes.push(bar, ticks);
-      } else if (mode === 'binary') {
-        for (const [labelText, bg] of [['Present', binaryPresentColor(col)], ['Absent', BINARY_ABSENT_COLOR]]) {
+      } else if (track.mode === 'binary') {
+        for (const [labelText, bg] of [
+          ['Present', track.style.presentColor],
+          ['Absent', track.style.absentColor ?? BINARY_ABSENT_COLOR]
+        ]) {
           const row = document.createElement('div');
           row.className = 'legend-item';
           const sw = document.createElement('span');
@@ -541,12 +718,14 @@ export function createPanelsUI(deps) {
           row.append(sw, label);
           nodes.push(row);
         }
-      } else {
-        const colorMap = state.trackColors.get(col) ?? new Map();
+      } else if (track.kind === 'column') {
+        const colorMap = state.trackColors.get(track.column) ?? new Map();
+        const limit = track.style.maxCategories ?? 10;
         let count = 0;
         for (const [val] of colorMap) {
-          if (count >= 10) break;
-          const currentColor = resolveCategoryColor(col, val, state.trackColors, state.customColors, MISSING_COLOR);
+          if (count >= limit) break;
+          const currentColor = track.style.customColors?.[val]
+            ?? resolveCategoryColor(track.column, val, state.trackColors, state.customColors, MISSING_COLOR);
           const row = document.createElement('div');
           row.className = 'legend-item';
           const sw = document.createElement('span');
@@ -558,11 +737,11 @@ export function createPanelsUI(deps) {
           nodes.push(row);
           count += 1;
         }
-        if (colorMap.size > 10) {
+        if (colorMap.size > limit) {
           const more = document.createElement('div');
           more.className = 'muted';
           more.style.fontSize = '11px';
-          more.textContent = `+ ${colorMap.size - 10} more`;
+          more.textContent = `+ ${colorMap.size - limit} more`;
           nodes.push(more);
         }
       }
