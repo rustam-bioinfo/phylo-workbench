@@ -4,6 +4,9 @@ import {
 } from './palette.mjs';
 import { LABEL_ID_VARIANT, LABEL_NONE, tipLabelText } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
+import {
+  createColumnTrack, defaultTrackWidth, defaultPolarThickness, flattenTracks
+} from './tracks.mjs';
 
 export const el = id => document.getElementById(id);
 
@@ -94,6 +97,8 @@ export const state = {
   variantsByTip: new Map(),
   tipsById: new Map(),
   activeTracks: [],
+  trackSpecs: [],
+  selectedTrackId: '',
   trackColors: new Map(),
   customColors: new Map(),
   trackStats: new Map(),
@@ -133,10 +138,7 @@ export const activeLayout = () => state.viewLayout ?? state.project?.layout ?? n
 export const isFocused = () => Boolean(state.project?.fullLayout && state.project.layout !== state.project.fullLayout);
 
 export function trackWidthForMode(mode) {
-  if (mode === 'binary') return 10;
-  if (mode === 'bar') return 44;
-  if (mode === 'text') return 56;
-  return 14;
+  return defaultTrackWidth(mode);
 }
 
 export function rampForTrack(col) {
@@ -147,16 +149,43 @@ export function widthForTrack(col, mode) {
   return state.trackWidths.get(col) ?? trackWidthForMode(mode ?? state.trackModes.get(col) ?? 'categorical');
 }
 
+export function effectiveTrackSpecs() {
+  if (state.trackSpecs.length) return state.trackSpecs;
+  return state.activeTracks.map(col => {
+    const mode = state.trackModes.get(col) ?? 'categorical';
+    const custom = state.customColors.get(col);
+    const customObj = custom ? Object.fromEntries(custom) : {};
+    return createColumnTrack(col, {
+      mode,
+      width: widthForTrack(col, mode),
+      style: {
+        ramp: rampForTrack(col),
+        presentColor: binaryPresentColor(col),
+        customColors: customObj
+      }
+    });
+  });
+}
+
+export function flatActiveTracks() {
+  return flattenTracks(effectiveTrackSpecs());
+}
+
 export function polarTrackLayout(startRadius) {
   let cursor = startRadius;
-  const tracks = state.activeTracks.map((col, idx) => {
-    const mode = state.trackCache[idx]?.mode ?? state.trackModes.get(col) ?? 'categorical';
-    const thickness = mode === 'bar' ? 24 : 4.5;
-    const gap = mode === 'bar' ? 4 : 2.5;
+  const flat = flatActiveTracks();
+  const tracks = flat.map((spec, idx) => {
+    const mode = state.trackCache[idx]?.mode ?? spec.mode;
+    const thickness = mode === 'bar'
+      ? clamp(spec.width * 0.55, 12, 48)
+      : defaultPolarThickness(mode);
+    const gap = spec.kind === 'matrix' && !spec.isGroupEnd
+      ? clamp(spec.gapAfter, 0.5, 4)
+      : (mode === 'bar' ? 4 : 2.5);
     const rInner = cursor;
     const rCenter = rInner + thickness * 0.5;
     cursor += thickness + gap;
-    return { idx, col, mode, rInner, thickness, rCenter };
+    return { idx, col: spec.column, mode, rInner, thickness, rCenter };
   });
   return { tracks, totalSpan: Math.max(0, cursor - startRadius) };
 }
@@ -181,34 +210,39 @@ export function tipLabel(p) {
   return tipLabelText(state.tipLabelMode, id, state.project.metadata.byTip.get(id), state.variantsByTip.get(id));
 }
 
-export function colorForCell(col, rawValue) {
+export function colorForCell(col, rawValue, styleOverride = null) {
   if (rawValue == null || rawValue === '') return MISSING_COLOR;
   const mode = state.trackModes.get(col);
   if (mode === 'binary') {
     const b = parseBinary(rawValue);
-    if (b === true) return binaryPresentColor(col);
-    if (b === false) return BINARY_ABSENT_COLOR;
+    if (b === true) return styleOverride?.presentColor ?? binaryPresentColor(col);
+    if (b === false) return styleOverride?.absentColor ?? BINARY_ABSENT_COLOR;
     return MISSING_COLOR;
   }
   if (mode === 'continuous' || mode === 'bar') {
     const stats = state.trackStats.get(col);
-    if (stats) return continuousColor(rawValue, stats.min, stats.max, rampForTrack(col));
+    const ramp = styleOverride?.ramp ?? rampForTrack(col);
+    if (stats) return continuousColor(rawValue, stats.min, stats.max, ramp);
+  }
+  if (styleOverride?.customColors && styleOverride.customColors[rawValue]) {
+    return styleOverride.customColors[rawValue];
   }
   return resolveCategoryColor(col, rawValue, state.trackColors, state.customColors, MISSING_COLOR);
 }
 
 export function rebuildBranchColors() {
   const layout = activeLayout();
-  if (!state.project || !layout || !dom.colorBranchesToggle.checked || !state.activeTracks.length) {
+  const flat = flatActiveTracks();
+  if (!state.project || !layout || !dom.colorBranchesToggle.checked || !flat.length) {
     state.branchColorMap = new Map();
     return;
   }
-  const col = state.activeTracks[0];
+  const first = flat[0];
   const byTip = state.project.metadata.byTip;
   state.branchColorMap = computeBranchColors(layout, id => {
-    const raw = byTip.get(id)?.[col];
+    const raw = byTip.get(id)?.[first.column];
     if (raw == null || raw === '') return null;
-    const c = colorForCell(col, raw);
+    const c = colorForCell(first.column, raw, first.style);
     return c === MISSING_COLOR ? null : c;
   });
 }
