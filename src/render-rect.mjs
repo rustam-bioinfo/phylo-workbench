@@ -3,22 +3,47 @@ import { supportMarkerStyle } from './branch-style.mjs';
 import { LABEL_NONE, labelModeTitle, headerHeight } from './labels.mjs';
 import { BINARY_ABSENT_COLOR, MISSING_COLOR } from './palette.mjs';
 import {
-  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel, widthForTrack
+  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel,
+  flatActiveTracks, formatNumber
 } from './viewer-state.mjs';
-
-const TRACK_GAP = 3;
 
 function rectTrackLayout(gutter) {
   let left = gutter + 21;
-  const cols = state.activeTracks.map((col, idx) => {
+  const flat = flatActiveTracks();
+  const cols = flat.map((spec, idx) => {
     const cached = state.trackCache[idx];
-    const mode = cached?.mode ?? state.trackModes.get(col) ?? 'categorical';
-    const width = cached?.width ?? widthForTrack(col, mode);
-    const spec = { col, mode, left, width };
-    left += width + TRACK_GAP;
-    return spec;
+    const mode = cached?.mode ?? spec.mode;
+    const width = cached?.width ?? spec.width;
+    const gapAfter = spec.gapAfter ?? 3;
+    const out = {
+      col: spec.column,
+      label: spec.label,
+      mode,
+      left,
+      width,
+      gapAfter,
+      kind: spec.kind,
+      groupLabel: spec.groupLabel,
+      isGroupStart: spec.isGroupStart,
+      isGroupEnd: spec.isGroupEnd,
+      style: spec.style
+    };
+    left += width + gapAfter;
+    return out;
   });
   return { cols, tipLeft: cols.length ? left + 2 : gutter + 22 };
+}
+
+function fitText(ctx, text, maxWidth) {
+  if (maxWidth <= 4 || ctx.measureText(text).width <= maxWidth) return text;
+  const ellipsis = '\u2026';
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(text.slice(0, mid) + ellipsis).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? text.slice(0, lo) + ellipsis : '';
 }
 
 export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
@@ -45,20 +70,23 @@ export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
 
 export function renderTrackHeaders(w) {
   const gutter = Math.floor(w * 0.62);
-  const modesKey = state.activeTracks.map(c => `${c}:${state.trackModes.get(c) ?? 'categorical'}:${widthForTrack(c)}`).join('\u0001');
+  const flat = flatActiveTracks();
+  const modesKey = flat.map(s => `${s.column}:${s.label}:${s.mode}:${s.width}:${s.gapAfter}:${s.groupLabel}`).join('\u0001');
   const key = [w, state.tipLabelMode, modesKey].join('|');
   if (key === state.headKey) return;
   state.headKey = key;
   const { cols, tipLeft } = rectTrackLayout(gutter);
-  dom.trackHead.style.height = `${headerHeight(state.activeTracks)}px`;
+  dom.trackHead.style.height = `${headerHeight(cols.map(c => c.label))}px`;
   dom.trackHeadTree.style.left = '14px';
   dom.trackHeadTip.style.left = `${tipLeft}px`;
   dom.trackHeadTip.textContent = labelModeTitle(state.tipLabelMode);
   dom.trackHeadCols.replaceChildren(...cols.map(spec => {
     const span = document.createElement('span');
     span.className = 'th-col';
-    span.textContent = spec.col;
-    span.title = `${spec.col} (${spec.mode})`;
+    span.textContent = spec.label;
+    span.title = spec.groupLabel
+      ? `${spec.groupLabel}: ${spec.col} (${spec.mode})`
+      : `${spec.col} (${spec.mode})`;
     span.style.left = `${spec.left}px`;
     span.style.width = `${spec.width}px`;
     return span;
@@ -222,13 +250,15 @@ export function drawRectangular(w, h, rectFrame) {
   const showLabels = state.tipLabelMode !== LABEL_NONE && stride >= state.labelSize + 2;
   if (state.trackCache.length && first < last) {
     const cellPad = stride >= 3 ? 1 : 0;
-    for (let t = 0; t < state.trackCache.length; t += 1) {
+    const count = Math.min(state.trackCache.length, trackCols.length);
+    for (let t = 0; t < count; t += 1) {
       const track = state.trackCache[t];
       const spec = trackCols[t];
       const tx = spec.left, tw = spec.width;
       if (track.mode === 'binary' && stride >= 4) {
         const box = Math.min(tw - 2, Math.max(3, stride - 3));
         const bx = tx + (tw - box) * 0.5;
+        const absentColor = spec.style?.absentColor ?? BINARY_ABSENT_COLOR;
         for (let i = first; i < last; i += 1) {
           const b = track.binaries[i];
           const cy = yOf(i);
@@ -236,7 +266,7 @@ export function drawRectangular(w, h, rectFrame) {
             ctx.fillStyle = track.colors[i];
             ctx.fillRect(bx, cy - box * 0.5, box, box);
           } else if (b === false) {
-            ctx.fillStyle = BINARY_ABSENT_COLOR;
+            ctx.fillStyle = absentColor;
             ctx.fillRect(bx, cy - box * 0.5, box, box);
           } else {
             ctx.fillStyle = MISSING_COLOR;
@@ -258,12 +288,26 @@ export function drawRectangular(w, h, rectFrame) {
           ctx.fillStyle = track.colors[i];
           ctx.fillRect(tx + 1, yOf(i) - barH * 0.5, Math.max(1, v * maxBarW), barH);
         }
+        const stats = state.trackStats.get(spec.col);
+        if (stats && tw >= 28 && h >= 30) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.fillRect(tx, h - 14, tw, 14);
+          ctx.font = '9px system-ui';
+          ctx.fillStyle = '#52677d';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(formatNumber(stats.min >= 0 ? 0 : stats.min), tx + 2, h - 2);
+          ctx.textAlign = 'right';
+          ctx.fillText(formatNumber(stats.max), tx + tw - 2, h - 2);
+          ctx.restore();
+        }
       } else if (track.mode === 'text' && stride >= 11) {
         ctx.save();
         ctx.beginPath();
         ctx.rect(tx, 0, tw, h);
         ctx.clip();
         ctx.font = `${Math.min(11, state.labelSize)}px system-ui`;
+        const maxTextW = Math.max(0, tw - 7);
         for (let i = first; i < last; i += 1) {
           const txt = track.texts[i];
           if (!txt) continue;
@@ -271,7 +315,8 @@ export function drawRectangular(w, h, rectFrame) {
           ctx.fillStyle = track.colors[i];
           ctx.fillRect(tx, cy - Math.min(stride - 2, 10) * 0.5, 3, Math.min(stride - 2, 10));
           ctx.fillStyle = '#17283d';
-          ctx.fillText(txt, tx + 5, cy);
+          const fitted = fitText(ctx, txt, maxTextW);
+          if (fitted) ctx.fillText(fitted, tx + 5, cy);
         }
         ctx.restore();
         ctx.font = `${state.labelSize}px system-ui`;
