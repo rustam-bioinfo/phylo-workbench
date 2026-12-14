@@ -1,5 +1,6 @@
 import { sanitizeCustomColors } from './annotations-ui.mjs';
 import { TRACK_MODES } from './palette.mjs';
+import { normalizeTracks, migrateLegacyTracks } from './tracks.mjs';
 
 export const STATE_VERSION = 1;
 
@@ -27,6 +28,11 @@ export function parseState(text) {
     }
   }
   const trackRamp = ['viridis', 'blues', 'magma'].includes(raw.trackRamp) ? raw.trackRamp : 'viridis';
+  const customColors = sanitizeCustomColors(raw.customColors);
+  const tracks = strs(raw.tracks);
+  const trackSpecs = Array.isArray(raw.trackSpecs)
+    ? normalizeTracks(raw.trackSpecs)
+    : migrateLegacyTracks({ tracks, trackModes, trackRamp, customColors });
   const highlights = [];
   if (Array.isArray(raw.highlights)) {
     for (const h of raw.highlights) {
@@ -38,10 +44,11 @@ export function parseState(text) {
   return {
     idColumn: str(raw.idColumn),
     variantColumn: str(raw.variantColumn),
-    tracks: strs(raw.tracks),
+    tracks,
     trackModes,
     trackRamp,
-    customColors: sanitizeCustomColors(raw.customColors),
+    trackSpecs,
+    customColors,
     highlights,
     pinned: strs(raw.pinned).slice(0, 10),
     selectedVariant: str(raw.selectedVariant),
