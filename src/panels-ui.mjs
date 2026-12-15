@@ -34,14 +34,20 @@ export function createPanelsUI(deps) {
   let catFilter = '';
   let dragTrackId = '';
   let activeLegendKey = '';
+  let lastProject = null;
 
-  function toggleLegendHighlight(key, matcher) {
+  function toggleLegendHighlight(key, label, matcher) {
     if (!state.project) return;
     if (activeLegendKey === key) {
       activeLegendKey = '';
+      state.selected = '';
       state.matches = [];
       state.hits = new Set();
       state.cursor = -1;
+      el('catalog').value = '';
+      el('prev').disabled = el('next').disabled = true;
+      dom.pinButton.disabled = true;
+      el('match').textContent = 'No variant selected.';
       renderLegend();
       schedule();
       return;
@@ -51,9 +57,14 @@ export function createPanelsUI(deps) {
       if (matcher(row)) matched.push(tipId);
     }
     activeLegendKey = key;
+    state.selected = label;
     state.matches = matched;
     state.hits = new Set(matched);
     state.cursor = -1;
+    el('catalog').value = '';
+    el('prev').disabled = el('next').disabled = !matched.length;
+    dom.pinButton.disabled = true;
+    el('match').textContent = `${label}: ${matched.length} matching tips`;
     renderLegend();
     schedule();
   }
@@ -460,6 +471,13 @@ export function createPanelsUI(deps) {
   }
 
   function renderTracks() {
+    if (state.project !== lastProject) {
+      lastProject = state.project;
+      state.trackSpecs = [];
+      state.selectedTrackId = '';
+      activeLegendKey = '';
+      checkedColumns.clear();
+    }
     if (!state.project || !state.project.metadata.columns.length) {
       const empty = document.createElement('p');
       empty.className = 'muted';
@@ -875,7 +893,7 @@ export function createPanelsUI(deps) {
           const row = document.createElement('div');
           row.className = `legend-item clickable${activeLegendKey === key ? ' active-filter' : ''}`;
           row.title = 'Click to highlight matching tips on tree';
-          row.onclick = () => toggleLegendHighlight(key, r => cols.some(c => parseBinary(r?.[c]) === target));
+          row.onclick = () => toggleLegendHighlight(key, `${track.label}: ${labelText}`, r => cols.some(c => parseBinary(r?.[c]) === target));
           const sw = document.createElement('span');
           sw.className = 'swatch';
           sw.style.background = bg;
@@ -896,7 +914,7 @@ export function createPanelsUI(deps) {
           const row = document.createElement('div');
           row.className = `legend-item clickable${activeLegendKey === key ? ' active-filter' : ''}`;
           row.title = 'Click to highlight matching tips on tree';
-          row.onclick = () => toggleLegendHighlight(key, r => String(r?.[track.column] ?? '').trim() === val);
+          row.onclick = () => toggleLegendHighlight(key, `${track.label}: ${val}`, r => String(r?.[track.column] ?? '').trim() === val);
           const sw = document.createElement('span');
           sw.className = 'swatch';
           sw.style.background = currentColor;
