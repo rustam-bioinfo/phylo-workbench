@@ -1,5 +1,6 @@
 import {
-  TRACK_MODES, RAMPS, BINARY_PRESENT_COLOR, BINARY_ABSENT_COLOR
+  TRACK_MODES, RAMPS, BINARY_PRESENT_COLOR, BINARY_ABSENT_COLOR,
+  parseBinary, parseNumeric
 } from './palette.mjs';
 
 export const MATRIX_MODES = ['binary', 'continuous'];
@@ -56,6 +57,7 @@ export function createColumnTrack(column, opts = {}) {
     gapAfter: clamp(opts.gapAfter, 0, 40, 3),
     style: {
       ramp: cleanRamp(style.ramp ?? opts.ramp, 'viridis'),
+      scale: style.scale === 'log10' ? 'log10' : 'linear',
       presentColor: cleanColor(style.presentColor, BINARY_PRESENT_COLOR),
       absentColor: cleanColor(style.absentColor, BINARY_ABSENT_COLOR),
       maxCategories: Math.round(clamp(style.maxCategories, 2, 50, 10)),
@@ -85,6 +87,7 @@ export function createMatrixTrack(columns, opts = {}) {
     gapAfter: clamp(opts.gapAfter, 0, 40, 8),
     style: {
       ramp: cleanRamp(style.ramp ?? opts.ramp, 'viridis'),
+      scale: style.scale === 'log10' ? 'log10' : 'linear',
       presentColor: cleanColor(style.presentColor, BINARY_PRESENT_COLOR),
       absentColor: cleanColor(style.absentColor, BINARY_ABSENT_COLOR)
     }
@@ -183,4 +186,124 @@ export function flattenTracks(trackSpecs) {
     }
   }
   return flat;
+}
+
+export function detectDelimitedColumn(byTip, column) {
+  let multiRows = 0;
+  let totalRows = 0;
+  for (const row of byTip.values()) {
+    const raw = row?.[column];
+    if (raw == null) continue;
+    const s = String(raw).trim();
+    if (!s) continue;
+    totalRows += 1;
+    if (/[;,|]/.test(s)) multiRows += 1;
+  }
+  return totalRows > 0 && multiRows > 0;
+}
+
+export function splitDelimitedColumn(byTip, column, { maxColumns = 30, prefix = '' } = {}) {
+  const counts = new Map();
+  const perTip = new Map();
+  for (const [tipId, row] of byTip.entries()) {
+    const raw = row?.[column];
+    if (raw == null) continue;
+    const tokens = String(raw)
+      .split(/[;,|]+/)
+      .map(t => t.trim())
+      .filter(Boolean);
+    if (!tokens.length) continue;
+    const uniq = new Set(tokens);
+    perTip.set(tipId, uniq);
+    for (const token of uniq) {
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+  }
+  const ranked = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, Math.max(1, maxColumns))
+    .map(([token]) => token);
+
+  const createdColumns = [];
+  for (const token of ranked) {
+    const colName = prefix ? `${prefix}${token}` : token;
+    createdColumns.push(colName);
+    for (const [tipId, row] of byTip.entries()) {
+      const set = perTip.get(tipId);
+      row[colName] = set && set.has(token) ? '1' : '0';
+    }
+  }
+  return { columns: createdColumns, totalUnique: counts.size };
+}
+
+export function sortMatrixColumns(columns, byTip, strategy = 'prevalence') {
+  const list = [...columns];
+  if (strategy === 'alpha') {
+    return list.sort((a, b) => a.localeCompare(b));
+  }
+  const scores = new Map();
+  for (const col of list) {
+    let score = 0;
+    for (const row of byTip.values()) {
+      const raw = row?.[col];
+      const b = parseBinary(raw);
+      if (b === true) score += 1;
+      else if (b === null) {
+        const n = parseNumeric(raw);
+        if (n !== null) score += n;
+      }
+    }
+    scores.set(col, score);
+  }
+  return list.sort((a, b) => (scores.get(b) - scores.get(a)) || a.localeCompare(b));
+}
+
+export function summarizeCollapsedClade(tipIds, byTip, column, mode) {
+  const total = tipIds.length;
+  if (!total) return { kind: 'empty', total: 0 };
+  if (mode === 'binary') {
+    let present = 0, absent = 0, missing = 0;
+    for (const id of tipIds) {
+      const b = parseBinary(byTip.get(id)?.[column]);
+      if (b === true) present += 1;
+      else if (b === false) absent += 1;
+      else missing += 1;
+    }
+    const known = present + absent;
+    return {
+      kind: 'binary',
+      total,
+      present,
+      absent,
+      missing,
+      prevalence: known > 0 ? present / known : 0
+    };
+  }
+  if (mode === 'continuous' || mode === 'bar') {
+    let count = 0, sum = 0, min = Infinity, max = -Infinity;
+    for (const id of tipIds) {
+      const n = parseNumeric(byTip.get(id)?.[column]);
+      if (n === null) continue;
+      count += 1;
+      sum += n;
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+    if (!count) return { kind: 'empty', total };
+    return { kind: 'numeric', total, count, mean: sum / count, min, max };
+  }
+  const counts = new Map();
+  let nonEmpty = 0;
+  for (const id of tipIds) {
+    const raw = byTip.get(id)?.[column];
+    if (raw == null || String(raw).trim() === '') continue;
+    const key = String(raw).trim();
+    nonEmpty += 1;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (!nonEmpty) return { kind: 'empty', total };
+  const segments = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([value, count]) => ({ value, count, fraction: count / nonEmpty }));
+  return { kind: 'categorical', total, nonEmpty, segments };
 }
