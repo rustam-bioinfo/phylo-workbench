@@ -81,10 +81,17 @@ function rectSvg(o) {
   const n = tips.length;
   const rowH = o.rowHeight ?? (n <= 150 ? 16 : n <= 600 ? 10 : 5);
   const labels = o.showLabels !== false && rowH >= 8;
-  const margin = 20, treeW = 600, stripW = 10, gap = 2;
+  const margin = 20, treeW = 600, gap = 3;
   const treeTop = margin + 10;
   const stripsX = margin + treeW + 16;
-  const labelX = stripsX + tracks.length * (stripW + gap) + 6;
+  let trackCursor = stripsX;
+  const trackSpecs = tracks.map(track => {
+    const tw = track.width ?? 10;
+    const spec = { track, left: trackCursor, width: tw };
+    trackCursor += tw + gap;
+    return spec;
+  });
+  const labelX = tracks.length ? trackCursor + 4 : stripsX + 6;
   let maxChars = 0;
   if (labels) for (const p of tips) maxChars = Math.max(maxChars, p.node.name.length);
   const treeBottom = treeTop + n * rowH;
@@ -142,12 +149,48 @@ function rectSvg(o) {
       }
     }
   }
-  tracks.forEach((track, t) => {
-    const tx = stripsX + t * (stripW + gap);
-    for (const run of runs(tips, track.colorOf)) {
-      parts.push(`<rect class="track" x="${num(tx)}" y="${num(treeTop + run.start * rowH)}" width="${stripW}" height="${num(run.count * rowH)}" fill="${esc(run.color)}"/>`);
+  for (const { track, left: tx, width: tw } of trackSpecs) {
+    if (track.mode === 'binary' && track.binaryOf && rowH >= 4) {
+      const box = Math.min(tw - 2, Math.max(3, rowH - 3));
+      const bx = tx + (tw - box) * 0.5;
+      tips.forEach((tip, i) => {
+        const b = track.binaryOf(tip.node.name);
+        const cy = treeTop + (i + 0.5) * rowH;
+        if (b === true) {
+          parts.push(`<rect class="track" x="${num(bx)}" y="${num(cy - box * 0.5)}" width="${num(box)}" height="${num(box)}" fill="${esc(track.colorOf(tip.node.name))}"/>`);
+        } else if (b === false) {
+          parts.push(`<rect class="track" x="${num(bx)}" y="${num(cy - box * 0.5)}" width="${num(box)}" height="${num(box)}" fill="#eef2f6"/>`);
+        }
+      });
+    } else if (track.mode === 'bar' && track.valueOf) {
+      const totalH = n * rowH;
+      parts.push(`<rect x="${num(tx)}" y="${num(treeTop)}" width="${num(tw)}" height="${num(totalH)}" fill="#f4f7fa"/>`);
+      parts.push(`<rect x="${num(tx)}" y="${num(treeTop)}" width="1" height="${num(totalH)}" fill="#cbd5e1"/>`);
+      const barH = Math.max(1, rowH - (rowH >= 4 ? 2 : 0));
+      const maxBarW = Math.max(2, tw - 2);
+      tips.forEach((tip, i) => {
+        const v = track.valueOf(tip.node.name);
+        if (v === null) return;
+        const cy = treeTop + (i + 0.5) * rowH;
+        parts.push(`<rect class="track" x="${num(tx + 1)}" y="${num(cy - barH * 0.5)}" width="${num(Math.max(1, v * maxBarW))}" height="${num(barH)}" fill="${esc(track.colorOf(tip.node.name))}"/>`);
+      });
+    } else if (track.mode === 'text' && track.textOf && rowH >= 9) {
+      const fontSize = Math.min(10, rowH - 2);
+      const maxLen = Math.max(4, Math.floor((tw - 6) / (fontSize * 0.6)));
+      tips.forEach((tip, i) => {
+        const txt = track.textOf(tip.node.name);
+        if (!txt) return;
+        const cy = treeTop + (i + 0.5) * rowH;
+        const bh = Math.min(rowH - 2, 10);
+        parts.push(`<rect class="track" x="${num(tx)}" y="${num(cy - bh * 0.5)}" width="3" height="${num(bh)}" fill="${esc(track.colorOf(tip.node.name))}"/>`);
+        parts.push(`<text x="${num(tx + 5)}" y="${num(cy + fontSize / 3)}" font-size="${num(fontSize)}" fill="#17283d">${esc(shorten(txt, maxLen))}</text>`);
+      });
+    } else {
+      for (const run of runs(tips, track.colorOf)) {
+        parts.push(`<rect class="track" x="${num(tx)}" y="${num(treeTop + run.start * rowH)}" width="${num(tw)}" height="${num(run.count * rowH)}" fill="${esc(run.color)}"/>`);
+      }
     }
-  });
+  }
   if (labels) {
     const size = Math.min(11, rowH - 2);
     tips.forEach(p => {
@@ -163,9 +206,17 @@ function polarSvg(o) {
   const { geometry: g, tracks, legend, highlights = [], branchColors } = o;
   const n = g.tips.length;
   const labels = o.showLabels !== false && n <= 250;
-  const R = 360, margin = 20, trackW = 6, trackGap = 2;
+  const R = 360, margin = 20;
   const trackStart = R + 8;
-  const outer = trackStart + tracks.length * (trackW + trackGap);
+  let rCursor = trackStart;
+  const trackSpecs = tracks.map(track => {
+    const thickness = track.mode === 'bar' ? 24 : 6;
+    const tGap = track.mode === 'bar' ? 4 : 2;
+    const spec = { track, rInner: rCursor, thickness, rCenter: rCursor + thickness * 0.5 };
+    rCursor += thickness + tGap;
+    return spec;
+  });
+  const outer = tracks.length ? rCursor : trackStart;
   let maxChars = 0;
   if (labels) for (const t of g.tips) maxChars = Math.max(maxChars, t.point.node.name.length);
   const labelSpace = labels ? maxChars * 5.2 + 8 : 6;
@@ -211,13 +262,28 @@ function polarSvg(o) {
       parts.push(`<path d="${leaders.join('')}" fill="none" stroke="#c5d2df" stroke-width="0.7" stroke-dasharray="2,3"/>`);
     }
   }
-  tracks.forEach((track, t) => {
-    const r = trackStart + t * (trackW + trackGap) + trackW / 2;
-    for (const run of runs(o.layout.tips, track.colorOf)) {
-      const a0 = g.start + run.start * g.step, a1 = g.start + (run.start + run.count) * g.step;
-      parts.push(`<path class="track" d="${arcPath(cx, cy, r, a0, a1)}" fill="none" stroke="${esc(run.color)}" stroke-width="${trackW}"/>`);
+  for (const { track, rInner, thickness, rCenter } of trackSpecs) {
+    if (track.mode === 'bar' && track.valueOf) {
+      parts.push(`<path d="${arcPath(cx, cy, rInner, g.start, g.start + g.step * n)}" fill="none" stroke="#cbd5e1" stroke-width="0.8"/>`);
+      const barW = Math.max(1, Math.min(4.5, rInner * g.step * 0.78));
+      const barsByColor = new Map();
+      o.layout.tips.forEach((tip, i) => {
+        const v = track.valueOf(tip.node.name);
+        if (v === null) return;
+        const a = g.tips[i].angle;
+        const r1 = rInner + Math.max(1, v * thickness);
+        pushPathByColor(barsByColor, track.colorOf(tip.node.name), `M${xy(rInner, a)}L${xy(r1, a)}`);
+      });
+      for (const [color, segs] of barsByColor) {
+        parts.push(`<path class="track" d="${segs.join('')}" fill="none" stroke="${esc(color)}" stroke-width="${num(barW)}"/>`);
+      }
+    } else {
+      for (const run of runs(o.layout.tips, track.colorOf)) {
+        const a0 = g.start + run.start * g.step, a1 = g.start + (run.start + run.count) * g.step;
+        parts.push(`<path class="track" d="${arcPath(cx, cy, rCenter, a0, a1)}" fill="none" stroke="${esc(run.color)}" stroke-width="${num(thickness)}"/>`);
+      }
     }
-  });
+  }
   if (labels) {
     const fontSize = Math.max(3, Math.min(9, g.step * outer * 0.9));
     for (const t of g.tips) {

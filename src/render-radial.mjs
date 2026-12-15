@@ -2,15 +2,77 @@ import { LABEL_NONE, radialLabelPlacement, labelsFit } from './labels.mjs';
 import { circularCladeLabelPlacement } from './annotations-ui.mjs';
 import { drawScaleBar } from './render-rect.mjs';
 import {
-  dom, state, visibleRowForTip, collapsedLabel, tipLabel, colorForCell
+  dom, state, visibleRowForTip, collapsedLabel, tipLabel, colorForCell, polarTrackLayout
 } from './viewer-state.mjs';
 
-function ensureCircularTrackSprite(geom, base, trackCount, ringGap) {
+function drawPolarTrackRange(ctx, geom, track, spec, cx, cy, scale, b0, b1) {
+  if (track.mode === 'bar') {
+    const r0 = spec.rInner * scale;
+    const maxLen = spec.thickness * scale;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = Math.max(0.75, 0.8 * scale);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r0, geom.start + b0 * geom.step, geom.start + b1 * geom.step);
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1, Math.min(4.5 * scale, r0 * geom.step * 0.78));
+    const byColor = new Map();
+    for (let i = b0; i < b1; i += 1) {
+      const v = track.values[i];
+      if (v === null) continue;
+      const c = track.colors[i];
+      let list = byColor.get(c);
+      if (!list) { list = []; byColor.set(c, list); }
+      list.push(i, v);
+    }
+    for (const [color, items] of byColor) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let k = 0; k < items.length; k += 2) {
+        const angle = geom.tips[items[k]].angle;
+        const r1 = r0 + Math.max(1 * scale, items[k + 1] * maxLen);
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        ctx.moveTo(cx + r0 * cos, cy + r0 * sin);
+        ctx.lineTo(cx + r1 * cos, cy + r1 * sin);
+      }
+      ctx.stroke();
+    }
+    return;
+  }
+  const rTrack = spec.rCenter * scale;
+  ctx.lineWidth = spec.thickness * scale;
+  const colors = track.colors;
+  const runsByColor = new Map();
+  let runStart = b0, runColor = colors[b0];
+  for (let i = b0 + 1; i <= b1; i += 1) {
+    const c = i < b1 ? colors[i] : null;
+    if (c !== runColor) {
+      let list = runsByColor.get(runColor);
+      if (!list) { list = []; runsByColor.set(runColor, list); }
+      list.push(runStart, i);
+      runStart = i;
+      runColor = c;
+    }
+  }
+  for (const [color, pairs] of runsByColor) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let k = 0; k < pairs.length; k += 2) {
+      const a0 = geom.start + pairs[k] * geom.step;
+      const a1 = geom.start + pairs[k + 1] * geom.step;
+      ctx.moveTo(cx + rTrack * Math.cos(a0), cy + rTrack * Math.sin(a0));
+      ctx.arc(cx, cy, rTrack, a0, a1);
+    }
+    ctx.stroke();
+  }
+}
+
+function ensureCircularTrackSprite(geom, base) {
   const dpr = Math.min(2, devicePixelRatio || 1);
   if (state.circularTrackSprite && Math.abs(state.circularTrackSprite.base - base) < 2 && state.circularTrackSprite.dpr === dpr) {
     return state.circularTrackSprite;
   }
-  const outer = base + 4 + (trackCount - 1) * ringGap + 8;
+  const { tracks, totalSpan } = polarTrackLayout(base + 4);
+  const outer = base + 4 + totalSpan + 8;
   const logicalSize = Math.ceil(outer * 2);
   const pixelSize = Math.min(2048, Math.max(64, Math.ceil(logicalSize * dpr)));
   const scale = pixelSize / logicalSize;
@@ -19,31 +81,21 @@ function ensureCircularTrackSprite(geom, base, trackCount, ringGap) {
   off.width = pixelSize;
   off.height = pixelSize;
   const octx = off.getContext('2d');
-  octx.lineWidth = 4.5 * scale;
-  for (let t = 0; t < trackCount; t += 1) {
-    const rTrack = (base + 4 + t * ringGap) * scale;
-    for (const [color, runs] of state.trackCache[t].runsByColor) {
-      octx.strokeStyle = color;
-      octx.beginPath();
-      for (const run of runs) {
-        const a0 = geom.start + run.start * geom.step;
-        const a1 = geom.start + (run.start + run.count) * geom.step;
-        octx.moveTo(half + rTrack * Math.cos(a0), half + rTrack * Math.sin(a0));
-        octx.arc(half, half, rTrack, a0, a1);
-      }
-      octx.stroke();
-    }
+  const n = geom.tips.length;
+  for (let t = 0; t < state.trackCache.length; t += 1) {
+    drawPolarTrackRange(octx, geom, state.trackCache[t], tracks[t], half, half, scale, 0, n);
   }
   state.circularTrackSprite = { canvas: off, logicalHalf: logicalSize / 2, base, dpr };
   return state.circularTrackSprite;
 }
 
-function drawCircularTracksCulled(geom, ring, trackCount, ringGap, cx, cy, w, h) {
+function drawCircularTracksCulled(geom, ring, cx, cy, w, h) {
   const ctx = dom.ctx;
   const n = geom.tips.length;
   if (!n) return;
+  const { tracks, totalSpan } = polarTrackLayout(ring + 4);
   const blockSize = 64;
-  const rOuter = ring + 4 + (trackCount - 1) * ringGap;
+  const rOuter = ring + 4 + totalSpan;
   const visibleBlocks = [];
   for (let b0 = 0; b0 < n; b0 += blockSize) {
     const b1 = Math.min(n, b0 + blockSize);
@@ -51,41 +103,16 @@ function drawCircularTracksCulled(geom, ring, trackCount, ringGap, cx, cy, w, h)
     const a1 = geom.start + b1 * geom.step;
     const am = (a0 + a1) * 0.5;
     const halfSpan = Math.min(Math.PI * 0.5, (a1 - a0) * 0.5);
-    const rBound = 2 * rOuter * Math.sin(halfSpan) + trackCount * ringGap + 16;
+    const rBound = 2 * rOuter * Math.sin(halfSpan) + totalSpan + 16;
     const bx = cx + rOuter * Math.cos(am);
     const by = cy + rOuter * Math.sin(am);
     if (bx + rBound < 0 || bx - rBound > w || by + rBound < 0 || by - rBound > h) continue;
     visibleBlocks.push([b0, b1]);
   }
   if (!visibleBlocks.length) return;
-  ctx.lineWidth = 4.5;
-  for (let t = 0; t < trackCount; t += 1) {
-    const rTrack = ring + 4 + t * ringGap;
-    const colors = state.trackCache[t].colors;
-    const runsByColor = new Map();
+  for (let t = 0; t < state.trackCache.length; t += 1) {
     for (const [b0, b1] of visibleBlocks) {
-      let runStart = b0, runColor = colors[b0];
-      for (let i = b0 + 1; i <= b1; i += 1) {
-        const c = i < b1 ? colors[i] : null;
-        if (c !== runColor) {
-          let list = runsByColor.get(runColor);
-          if (!list) { list = []; runsByColor.set(runColor, list); }
-          list.push(runStart, i);
-          runStart = i;
-          runColor = c;
-        }
-      }
-    }
-    for (const [color, pairs] of runsByColor) {
-      ctx.strokeStyle = color;
-      ctx.beginPath();
-      for (let k = 0; k < pairs.length; k += 2) {
-        const a0 = geom.start + pairs[k] * geom.step;
-        const a1 = geom.start + pairs[k + 1] * geom.step;
-        ctx.moveTo(cx + rTrack * Math.cos(a0), cy + rTrack * Math.sin(a0));
-        ctx.arc(cx, cy, rTrack, a0, a1);
-      }
-      ctx.stroke();
+      drawPolarTrackRange(ctx, geom, state.trackCache[t], tracks[t], cx, cy, 1, b0, b1);
     }
   }
 }
@@ -193,7 +220,7 @@ export function drawUnrooted(w, h, unrootedFrame) {
 
 export function drawCircular(w, h, circularFrame) {
   const ctx = dom.ctx;
-  const { geom, trackCount, ringGap, base, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
+  const { geom, trackCount, base, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   if (state.resolvedHighlights.length) {
     ctx.save();
@@ -302,9 +329,9 @@ export function drawCircular(w, h, circularFrame) {
 
   if (trackCount) {
     if (state.circle.scale > 1.5) {
-      drawCircularTracksCulled(geom, ring, trackCount, ringGap, cx, cy, w, h);
+      drawCircularTracksCulled(geom, ring, cx, cy, w, h);
     } else {
-      const sprite = ensureCircularTrackSprite(geom, base, trackCount, ringGap);
+      const sprite = ensureCircularTrackSprite(geom, base);
       const destHalf = sprite.logicalHalf * (ring / Math.max(1, sprite.base));
       ctx.drawImage(sprite.canvas, cx - destHalf, cy - destHalf, destHalf * 2, destHalf * 2);
     }

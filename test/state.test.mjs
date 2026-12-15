@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { serializeState, parseState } from '../src/state.mjs';
+import { createColumnTrack, createMatrixTrack } from '../src/tracks.mjs';
 
 test('round-trips a workspace state', () => {
   const text = serializeState({
@@ -9,6 +10,8 @@ test('round-trips a workspace state', () => {
   });
   const state = parseState(text);
   assert.deepEqual(state.tracks, ['cluster', 'host']);
+  assert.equal(state.trackSpecs.length, 2);
+  assert.equal(state.trackSpecs[0].column, 'cluster');
   assert.deepEqual(state.pinned, ['C1']);
   assert.equal(state.selectedVariant, 'C1');
   assert.equal(state.view.layout, 'polar');
@@ -16,6 +19,20 @@ test('round-trips a workspace state', () => {
   assert.equal(state.view.sweep, 270);
   assert.equal(state.view.useLengths, false);
   assert.equal(state.view.circleScale, 2);
+});
+
+test('round-trips unified trackSpecs including matrix tracks', () => {
+  const specs = [
+    createColumnTrack('ST', { mode: 'categorical', width: 24, gapAfter: 8 }),
+    createMatrixTrack(['blaKPC', 'blaNDM'], { label: 'Carbapenemases', mode: 'binary', cellWidth: 12 })
+  ];
+  const text = serializeState({ idColumn: 'id', trackSpecs: specs });
+  const state = parseState(text);
+  assert.equal(state.trackSpecs.length, 2);
+  assert.equal(state.trackSpecs[0].width, 24);
+  assert.equal(state.trackSpecs[1].kind, 'matrix');
+  assert.deepEqual(state.trackSpecs[1].columns, ['blaKPC', 'blaNDM']);
+  assert.equal(state.trackSpecs[1].cellWidth, 12);
 });
 
 test('clamps out-of-range values and falls back for invalid ones', () => {
@@ -26,6 +43,7 @@ test('clamps out-of-range values and falls back for invalid ones', () => {
   assert.equal(state.view.layout, 'rect');
   assert.equal(state.view.order, 'none');
   assert.deepEqual(state.tracks, []);
+  assert.deepEqual(state.trackSpecs, []);
 });
 
 test('rejects invalid, foreign, and unsupported files', () => {

@@ -7,6 +7,7 @@
 <link rel='stylesheet' href='./src/viewer.css'>
 <link rel='stylesheet' href='./src/focus.css'>
 <link rel='stylesheet' href='./src/labels.css'>
+<link rel='stylesheet' href='./src/tracks.css'>
 </head>
 <body>
 <header class='topbar'>
@@ -39,7 +40,7 @@
     <label>Newick or NEXUS tree<input id='tree' type='file' accept='.nwk,.newick,.tree,.treefile,.tre,.nex,.nexus,.txt'></label>
     <label>Metadata TSV / CSV (optional)<input id='table' type='file' accept='.tsv,.csv,.txt'></label>
     <label>Tip ID column<select id='id'><option value='id'>id</option></select></label>
-    <label>Variant column (optional)<select id='variant'><option value=''>(none)</option><option value='variant'>variant</option></select></label>
+    <select id='variant' hidden><option value=''></option></select>
     <button class='primary'>Load project</button>
   </form>
 </div>
@@ -161,7 +162,7 @@
         </div>
         <div class='control-group'>
           <h3>Metadata tracks</h3>
-          <p class='muted'>Select columns to display as color strips or rings. Click any category swatch in the legend to customize its color.</p>
+          <p class='muted'>Drag to reorder active tracks, click any track to inspect its settings, or select multiple columns below to group them as a matrix.</p>
           <div id='track-list' class='track-list'></div>
         </div>
         <div class='control-group'>
@@ -172,22 +173,25 @@
 
       <section class='tab-panel' data-panel='explore' hidden>
         <div class='control-group'>
-          <h3>Variants</h3>
+          <h3>Metadata browser</h3>
+          <label class='field'>Column
+            <select id='explore-column'><option value=''>(no metadata)</option></select>
+          </label>
           <div class='selection-box'>
-            <p id='match' role='status'>No variant selected.</p>
+            <p id='match' role='status'>Select a value below to highlight tips.</p>
             <div class='btn-row'>
               <button id='prev' type='button' disabled>Previous</button>
               <button id='next' type='button' disabled>Next</button>
             </div>
             <div class='btn-row'>
-              <button id='btn-pin' type='button' disabled>Pin variant</button>
+              <button id='btn-pin' type='button' disabled>Pin value</button>
               <button id='btn-clear-pins' type='button' disabled>Clear pins</button>
             </div>
           </div>
-          <label class='field'>Filter variants
-            <input id='search' type='search' placeholder='Find a variant'>
+          <label class='field'>Filter values
+            <input id='search' type='search' placeholder='Find a value'>
           </label>
-          <label class='field'>Variant catalog
+          <label class='field'>Value catalog
             <select id='catalog' size='10'></select>
           </label>
         </div>

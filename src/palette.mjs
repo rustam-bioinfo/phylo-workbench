@@ -13,6 +13,9 @@ export const PALETTE = [
 
 export const MISSING_COLOR = '#d8e0ea';
 export const OTHER_COLOR = '#7a8a9e';
+export const BINARY_PRESENT_COLOR = '#1f5a78';
+export const BINARY_ABSENT_COLOR = '#eef2f6';
+export const TRACK_MODES = ['categorical', 'binary', 'continuous', 'bar', 'text'];
 
 export const RAMPS = {
   viridis: [
@@ -35,6 +38,13 @@ export const RAMPS = {
     [183, 55, 121],
     [252, 137, 97],
     [252, 253, 191]
+  ],
+  rdbu: [
+    [33, 102, 172],
+    [146, 197, 222],
+    [247, 247, 247],
+    [244, 165, 130],
+    [178, 24, 43]
   ]
 };
 
@@ -63,6 +73,24 @@ export function parseNumeric(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+const BINARY_TRUE = new Set(['1', 'true', 'yes', 'y', '+', 'present', 'pos', 'positive']);
+const BINARY_FALSE = new Set(['0', 'false', 'no', 'n', '-', 'absent', 'neg', 'negative']);
+
+export function parseBinary(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (value === 1) return true;
+    if (value === 0) return false;
+    return null;
+  }
+  if (typeof value !== 'string') return null;
+  const lower = value.trim().toLowerCase();
+  if (!lower) return null;
+  if (BINARY_TRUE.has(lower)) return true;
+  if (BINARY_FALSE.has(lower)) return false;
+  return null;
+}
+
 export function analyzeNumericColumn(values) {
   let nonEmpty = 0, numeric = 0, min = Infinity, max = -Infinity;
   const distinct = new Set();
@@ -81,11 +109,58 @@ export function analyzeNumericColumn(values) {
   return { isNumeric, min: numeric ? min : 0, max: numeric ? max : 0, count: numeric };
 }
 
-export function continuousColor(value, min, max, rampName = 'viridis') {
+export function analyzeColumn(values) {
+  let nonEmpty = 0, numeric = 0, binary = 0, presentCount = 0, absentCount = 0;
+  let min = Infinity, max = -Infinity;
+  const distinct = new Set();
+  for (const raw of values) {
+    if (raw == null || String(raw).trim() === '') continue;
+    nonEmpty += 1;
+    const b = parseBinary(raw);
+    if (b !== null) {
+      binary += 1;
+      if (b) presentCount += 1;
+      else absentCount += 1;
+    }
+    const n = parseNumeric(raw);
+    if (n !== null) {
+      numeric += 1;
+      if (n < min) min = n;
+      if (n > max) max = n;
+      distinct.add(n);
+    }
+  }
+  const isBinary = nonEmpty > 0 && (binary / nonEmpty) >= 0.9;
+  const isNumeric = !isBinary && nonEmpty > 0 && distinct.size >= 2 && (numeric / nonEmpty) >= 0.8;
+  const defaultMode = isBinary ? 'binary' : (isNumeric ? 'continuous' : 'categorical');
+  return {
+    isBinary,
+    isNumeric: isNumeric || (isBinary && numeric === binary && distinct.size >= 2),
+    min: numeric ? min : 0,
+    max: numeric ? max : 0,
+    count: numeric,
+    presentCount,
+    absentCount,
+    defaultMode
+  };
+}
+
+export function continuousColor(value, min, max, rampName = 'viridis', scale = 'linear') {
   const n = parseNumeric(value);
   if (n === null) return MISSING_COLOR;
   const stops = RAMPS[rampName] ?? RAMPS.viridis;
-  const rawT = max > min ? Math.max(0, Math.min(1, (n - min) / (max - min))) : 0.5;
+  let rawT = 0.5;
+  if (max > min) {
+    if (scale === 'log10') {
+      const shift = Math.min(0, min);
+      const lo = Math.log10(min - shift + 1);
+      const hi = Math.log10(max - shift + 1);
+      const v = Math.log10(Math.max(0, n - shift) + 1);
+      rawT = hi > lo ? Math.max(0, Math.min(1, (v - lo) / (hi - lo))) : 0.5;
+    } else {
+      rawT = Math.max(0, Math.min(1, (n - min) / (max - min)));
+    }
+  }
   const t = Math.round(rawT * 63) / 63;
   const scaled = t * (stops.length - 1);
   const i = Math.min(stops.length - 2, Math.floor(scaled));
