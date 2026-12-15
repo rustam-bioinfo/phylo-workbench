@@ -18,6 +18,7 @@ function rectTrackLayout(gutter) {
     const width = spec.width ?? cached?.width ?? 14;
     const gapAfter = spec.gapAfter ?? 3;
     const out = {
+      trackId: spec.trackId,
       col: spec.column,
       label: spec.label,
       mode,
@@ -100,7 +101,6 @@ function drawCollapsedCell(ctx, p, spec, tx, tw, cy, stride, cellPad, byTip) {
     return;
   }
 
-  // Categorical stacked proportional bar
   let cursor = tx;
   for (const seg of summary.segments) {
     const segW = Math.max(0.5, seg.fraction * tw);
@@ -141,11 +141,27 @@ export function renderTrackHeaders(w) {
   if (key === state.headKey) return;
   state.headKey = key;
   const { cols, tipLeft } = rectTrackLayout(gutter);
-  dom.trackHead.style.height = `${headerHeight(cols.map(c => c.label))}px`;
+  const hasGroups = cols.some(c => c.kind === 'matrix' && c.groupLabel);
+  const baseH = headerHeight(cols.map(c => c.label));
+  dom.trackHead.style.height = `${hasGroups ? baseH + 16 : baseH}px`;
   dom.trackHeadTree.style.left = '14px';
   dom.trackHeadTip.style.left = `${tipLeft}px`;
   dom.trackHeadTip.textContent = labelModeTitle(state.tipLabelMode);
-  dom.trackHeadCols.replaceChildren(...cols.map(spec => {
+
+  const nodes = [];
+  let groupStartLeft = 0;
+  for (const spec of cols) {
+    if (spec.kind === 'matrix' && spec.isGroupStart) {
+      groupStartLeft = spec.left;
+    }
+    if (spec.kind === 'matrix' && spec.isGroupEnd && spec.groupLabel) {
+      const grp = document.createElement('span');
+      grp.className = 'th-group';
+      grp.textContent = spec.groupLabel;
+      grp.style.left = `${groupStartLeft}px`;
+      grp.style.width = `${Math.max(12, (spec.left + spec.width) - groupStartLeft)}px`;
+      nodes.push(grp);
+    }
     const span = document.createElement('span');
     span.className = 'th-col';
     span.textContent = spec.label;
@@ -154,8 +170,9 @@ export function renderTrackHeaders(w) {
       : `${spec.col} (${spec.mode})`;
     span.style.left = `${spec.left}px`;
     span.style.width = `${spec.width}px`;
-    return span;
-  }));
+    nodes.push(span);
+  }
+  dom.trackHeadCols.replaceChildren(...nodes);
 }
 
 function drawStripRuns(ctx, colors, first, last, tx, width, stride, offset, cellPad) {

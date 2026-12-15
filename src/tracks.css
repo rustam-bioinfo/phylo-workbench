@@ -238,3 +238,34 @@
   border-radius: 6px;
   font-size: 11px;
 }
+
+.th-group {
+  position: absolute;
+  top: 2px;
+  height: 14px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #1f5a78;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-bottom: 1.5px solid #1f5a78;
+  pointer-events: none;
+}
+
+.legend-item.clickable {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 3px;
+  margin: 0 -3px;
+}
+
+.legend-item.clickable:hover {
+  background: #eef5fa;
+}
+
+.legend-item.active-filter {
+  background: #fff0d6;
+  font-weight: 600;
+}

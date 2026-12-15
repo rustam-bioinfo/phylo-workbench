@@ -1,5 +1,5 @@
 import { resolveHighlights } from './clade-view.mjs';
-import { assignColors, analyzeColumn, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
+import { assignColors, analyzeColumn, parseBinary, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
 import { LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
 import {
@@ -33,6 +33,30 @@ export function createPanelsUI(deps) {
   const checkedColumns = new Set();
   let catFilter = '';
   let dragTrackId = '';
+  let activeLegendKey = '';
+
+  function toggleLegendHighlight(key, matcher) {
+    if (!state.project) return;
+    if (activeLegendKey === key) {
+      activeLegendKey = '';
+      state.matches = [];
+      state.hits = new Set();
+      state.cursor = -1;
+      renderLegend();
+      schedule();
+      return;
+    }
+    const matched = [];
+    for (const [tipId, row] of state.project.metadata.byTip.entries()) {
+      if (matcher(row)) matched.push(tipId);
+    }
+    activeLegendKey = key;
+    state.matches = matched;
+    state.hits = new Set(matched);
+    state.cursor = -1;
+    renderLegend();
+    schedule();
+  }
 
   function ensureTrackSpecs() {
     if (!state.trackSpecs.length && state.activeTracks.length) {
@@ -450,7 +474,6 @@ export function createPanelsUI(deps) {
     const wrap = document.createElement('div');
     wrap.className = 'trk-wrap';
 
-    // Section 1: Active tracks
     const activeSec = document.createElement('div');
     activeSec.className = 'trk-sec';
     const activeHead = document.createElement('div');
@@ -582,7 +605,6 @@ export function createPanelsUI(deps) {
     if (selected) activeSec.append(buildTrackInspector(selected));
     wrap.append(activeSec);
 
-    // Section 2: Add columns
     const availSec = document.createElement('div');
     availSec.className = 'trk-sec';
     const availHead = document.createElement('div');
@@ -844,12 +866,16 @@ export function createPanelsUI(deps) {
         ticks.append(minSpan, maxSpan);
         nodes.push(bar, ticks);
       } else if (track.mode === 'binary') {
-        for (const [labelText, bg] of [
-          ['Present', track.style.presentColor],
-          ['Absent', track.style.absentColor ?? BINARY_ABSENT_COLOR]
+        const cols = track.kind === 'matrix' ? track.columns : [track.column];
+        for (const [labelText, bg, target] of [
+          ['Present', track.style.presentColor, true],
+          ['Absent', track.style.absentColor ?? BINARY_ABSENT_COLOR, false]
         ]) {
+          const key = `${track.id}:bin:${target}`;
           const row = document.createElement('div');
-          row.className = 'legend-item';
+          row.className = `legend-item clickable${activeLegendKey === key ? ' active-filter' : ''}`;
+          row.title = 'Click to highlight matching tips on tree';
+          row.onclick = () => toggleLegendHighlight(key, r => cols.some(c => parseBinary(r?.[c]) === target));
           const sw = document.createElement('span');
           sw.className = 'swatch';
           sw.style.background = bg;
@@ -864,10 +890,13 @@ export function createPanelsUI(deps) {
         let count = 0;
         for (const [val] of colorMap) {
           if (count >= limit) break;
+          const key = `${track.id}:cat:${val}`;
           const currentColor = track.style.customColors?.[val]
             ?? resolveCategoryColor(track.column, val, state.trackColors, state.customColors, MISSING_COLOR);
           const row = document.createElement('div');
-          row.className = 'legend-item';
+          row.className = `legend-item clickable${activeLegendKey === key ? ' active-filter' : ''}`;
+          row.title = 'Click to highlight matching tips on tree';
+          row.onclick = () => toggleLegendHighlight(key, r => String(r?.[track.column] ?? '').trim() === val);
           const sw = document.createElement('span');
           sw.className = 'swatch';
           sw.style.background = currentColor;
