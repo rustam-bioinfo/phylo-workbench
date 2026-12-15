@@ -36,6 +36,69 @@ export function createPanelsUI(deps) {
   let activeLegendKey = '';
   let lastProject = null;
 
+  function setExploreColumn(col, { clearPins = false } = {}) {
+    if (!state.project) return;
+    state.project.variantColumn = col || '';
+    const variants = new Map();
+    const byTip = state.project.metadata.byTip;
+    const tips = state.project.fullLayout?.tips ?? state.project.layout?.tips ?? [];
+    if (col) {
+      for (const tip of tips) {
+        const id = tip.node.name;
+        const raw = byTip.get(id)?.[col];
+        const val = raw == null ? '' : String(raw).trim();
+        if (!val) continue;
+        let list = variants.get(val);
+        if (!list) { list = []; variants.set(val, list); }
+        list.push(id);
+      }
+    }
+    state.project.annotations.variants = variants;
+    state.variantsByTip = new Map([...variants].flatMap(([value, ids]) => ids.map(tip => [tip, value])));
+    if (clearPins) state.pinnedVariants = [];
+    activeLegendKey = '';
+    state.selected = '';
+    state.matches = [];
+    state.hits = new Set();
+    state.cursor = -1;
+    el('search').value = '';
+    const entries = [...variants].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+    el('catalog').replaceChildren(
+      new Option('No selection', ''),
+      ...entries.map(([id, ids]) => new Option(`${id} (${ids.length})`, id))
+    );
+    el('catalog').value = '';
+    el('prev').disabled = el('next').disabled = true;
+    dom.pinButton.disabled = true;
+    el('match').textContent = entries.length
+      ? `Select a value from ${col} (${entries.length} values).`
+      : 'No values in this column.';
+    renderLegend();
+    updateStatusReport();
+    schedule();
+  }
+
+  function syncExploreColumnSelect() {
+    const sel = el('explore-column');
+    if (!sel) return;
+    const cols = state.project?.metadata.columns ?? [];
+    if (!cols.length) {
+      sel.replaceChildren(new Option('(no metadata)', ''));
+      sel.disabled = true;
+      return;
+    }
+    sel.disabled = false;
+    sel.replaceChildren(...cols.map(c => new Option(c, c)));
+    const target = (state.project.variantColumn && cols.includes(state.project.variantColumn))
+      ? state.project.variantColumn
+      : cols[0];
+    sel.value = target;
+    sel.onchange = () => setExploreColumn(sel.value, { clearPins: true });
+    if (state.project.variantColumn !== target) {
+      setExploreColumn(target);
+    }
+  }
+
   function toggleLegendHighlight(key, label, matcher) {
     if (!state.project) return;
     if (activeLegendKey === key) {
@@ -47,7 +110,7 @@ export function createPanelsUI(deps) {
       el('catalog').value = '';
       el('prev').disabled = el('next').disabled = true;
       dom.pinButton.disabled = true;
-      el('match').textContent = 'No variant selected.';
+      el('match').textContent = 'Select a value below to highlight tips.';
       renderLegend();
       schedule();
       return;
@@ -478,6 +541,7 @@ export function createPanelsUI(deps) {
       activeLegendKey = '';
       checkedColumns.clear();
     }
+    syncExploreColumnSelect();
     if (!state.project || !state.project.metadata.columns.length) {
       const empty = document.createElement('p');
       empty.className = 'muted';
@@ -847,7 +911,7 @@ export function createPanelsUI(deps) {
     const nodes = [];
     if (state.pinnedVariants.length) {
       const title = document.createElement('div');
-      title.textContent = 'Pinned variants';
+      title.textContent = 'Pinned values';
       title.style.fontWeight = '600';
       nodes.push(title);
       for (const v of state.pinnedVariants) {
@@ -950,7 +1014,7 @@ export function createPanelsUI(deps) {
     const matchedTips = totalTips - annotations.unmatched.length;
     const collapsedNote = state.collapsedKeys.size ? ` · ${state.collapsedKeys.size} collapsed` : '';
     const focusNote = isFocused() ? ` · focused (of ${state.project.fullLayout.tips.length})` : '';
-    const variantNote = variantColumn ? ` · ${annotations.variants.size} variants` : '';
+    const variantNote = variantColumn ? ` · ${annotations.variants.size} values (${variantColumn})` : '';
     el('report').textContent = hasMetadata
       ? `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · ${matchedTips}/${totalTips} matched${variantNote} · ${annotations.unmatched.length} unmatched`
       : `${layout.tips.length} tips · ${layout.mode}${focusNote}${collapsedNote} · no metadata`;
