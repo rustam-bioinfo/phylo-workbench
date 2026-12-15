@@ -12,8 +12,8 @@ function rectTrackLayout(gutter) {
   const flat = flatActiveTracks();
   const cols = flat.map((spec, idx) => {
     const cached = state.trackCache[idx];
-    const mode = cached?.mode ?? spec.mode;
-    const width = cached?.width ?? spec.width;
+    const mode = spec.mode ?? cached?.mode ?? 'categorical';
+    const width = spec.width ?? cached?.width ?? 14;
     const gapAfter = spec.gapAfter ?? 3;
     const out = {
       col: spec.column,

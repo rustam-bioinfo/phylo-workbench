@@ -5,7 +5,7 @@ import {
 import { LABEL_ID_VARIANT, LABEL_NONE, tipLabelText } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
 import {
-  createColumnTrack, defaultTrackWidth, defaultPolarThickness, flattenTracks
+  createColumnTrack, defaultTrackWidth, flattenTracks
 } from './tracks.mjs';
 
 export const el = id => document.getElementById(id);
@@ -177,11 +177,9 @@ export function polarTrackLayout(startRadius) {
   const tracks = flat.map((spec, idx) => {
     const mode = state.trackCache[idx]?.mode ?? spec.mode;
     const thickness = mode === 'bar'
-      ? clamp(spec.width * 0.55, 12, 48)
-      : defaultPolarThickness(mode);
-    const gap = spec.kind === 'matrix' && !spec.isGroupEnd
-      ? clamp(spec.gapAfter, 0.5, 4)
-      : (mode === 'bar' ? 4 : 2.5);
+      ? clamp(spec.width * 0.55, 8, 60)
+      : clamp(spec.width * 0.45, 3, 40);
+    const gap = clamp((spec.gapAfter ?? 3) * 0.65, 0.5, 20);
     const rInner = cursor;
     const rCenter = rInner + thickness * 0.5;
     cursor += thickness + gap;
