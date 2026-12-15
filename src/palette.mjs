@@ -38,6 +38,13 @@ export const RAMPS = {
     [183, 55, 121],
     [252, 137, 97],
     [252, 253, 191]
+  ],
+  rdbu: [
+    [33, 102, 172],
+    [146, 197, 222],
+    [247, 247, 247],
+    [244, 165, 130],
+    [178, 24, 43]
   ]
 };
 
@@ -138,11 +145,22 @@ export function analyzeColumn(values) {
   };
 }
 
-export function continuousColor(value, min, max, rampName = 'viridis') {
+export function continuousColor(value, min, max, rampName = 'viridis', scale = 'linear') {
   const n = parseNumeric(value);
   if (n === null) return MISSING_COLOR;
   const stops = RAMPS[rampName] ?? RAMPS.viridis;
-  const rawT = max > min ? Math.max(0, Math.min(1, (n - min) / (max - min))) : 0.5;
+  let rawT = 0.5;
+  if (max > min) {
+    if (scale === 'log10') {
+      const shift = Math.min(0, min);
+      const lo = Math.log10(min - shift + 1);
+      const hi = Math.log10(max - shift + 1);
+      const v = Math.log10(Math.max(0, n - shift) + 1);
+      rawT = hi > lo ? Math.max(0, Math.min(1, (v - lo) / (hi - lo))) : 0.5;
+    } else {
+      rawT = Math.max(0, Math.min(1, (n - min) / (max - min)));
+    }
+  }
   const t = Math.round(rawT * 63) / 63;
   const scaled = t * (stops.length - 1);
   const i = Math.min(stops.length - 2, Math.floor(scaled));

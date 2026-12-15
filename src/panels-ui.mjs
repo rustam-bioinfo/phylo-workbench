@@ -1,8 +1,11 @@
 import { resolveHighlights } from './clade-view.mjs';
-import { assignColors, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
+import { assignColors, analyzeColumn, rampHexStops, MISSING_COLOR, BINARY_ABSENT_COLOR } from './palette.mjs';
 import { LABEL_ID, LABEL_ID_VARIANT, LABEL_NONE, labelModeForColumn, normalizeLabelMode } from './labels.mjs';
 import { resolveCategoryColor } from './annotations-ui.mjs';
-import { createColumnTrack, createMatrixTrack, defaultTrackWidth } from './tracks.mjs';
+import {
+  createColumnTrack, createMatrixTrack, defaultTrackWidth,
+  detectDelimitedColumn, splitDelimitedColumn, sortMatrixColumns, normalizeTracks
+} from './tracks.mjs';
 import {
   el, dom, state, formatNumber, activeLayout, isFocused,
   effectiveTrackSpecs, flatActiveTracks
@@ -21,7 +24,8 @@ const MODE_LABELS = Object.fromEntries(MODE_OPTIONS);
 const RAMP_OPTIONS = [
   ['viridis', 'Viridis'],
   ['blues', 'Blues'],
-  ['magma', 'Magma']
+  ['magma', 'Magma'],
+  ['rdbu', 'RdBu (diverging)']
 ];
 
 export function createPanelsUI(deps) {
@@ -61,6 +65,52 @@ export function createPanelsUI(deps) {
     if (rerender) renderTracks();
     renderLegend();
     schedule();
+  }
+
+  function downloadPreset() {
+    const payload = {
+      app: 'phylo-workbench-tracks',
+      version: 1,
+      trackSpecs: effectiveTrackSpecs()
+    };
+    const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'phylo-workbench_tracks.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importPreset() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file || !state.project) return;
+      try {
+        const raw = JSON.parse(await file.text());
+        const list = Array.isArray(raw) ? raw : raw?.trackSpecs;
+        const normalized = normalizeTracks(list);
+        const known = new Set(state.project.metadata.columns);
+        const filtered = [];
+        for (const spec of normalized) {
+          if (spec.kind === 'matrix') {
+            const cols = spec.columns.filter(c => known.has(c));
+            if (cols.length) filtered.push({ ...spec, columns: cols });
+          } else if (known.has(spec.column)) {
+            filtered.push(spec);
+          }
+        }
+        state.trackSpecs = filtered;
+        state.selectedTrackId = '';
+        commitTracks();
+      } catch (err) {
+        el('report').textContent = `Track preset error: ${err.message}`;
+      }
+    };
+    input.click();
   }
 
   function renderLabelOptions() {
@@ -192,6 +242,34 @@ export function createPanelsUI(deps) {
     box.append(modeRow);
 
     const isMatrix = track.kind === 'matrix';
+    if (isMatrix) {
+      const sortRow = document.createElement('div');
+      sortRow.className = 'trk-insp-row';
+      const sortLbl = document.createElement('span');
+      sortLbl.textContent = 'Sort columns';
+      const sortBtns = document.createElement('span');
+      sortBtns.className = 'trk-sec-actions';
+      const byPrev = document.createElement('button');
+      byPrev.type = 'button';
+      byPrev.className = 'trk-mini-btn';
+      byPrev.textContent = 'Prevalence';
+      byPrev.onclick = () => {
+        track.columns = sortMatrixColumns(track.columns, state.project.metadata.byTip, 'prevalence');
+        commitTracks();
+      };
+      const byAlpha = document.createElement('button');
+      byAlpha.type = 'button';
+      byAlpha.className = 'trk-mini-btn';
+      byAlpha.textContent = 'A-Z';
+      byAlpha.onclick = () => {
+        track.columns = sortMatrixColumns(track.columns, state.project.metadata.byTip, 'alpha');
+        commitTracks();
+      };
+      sortBtns.append(byPrev, byAlpha);
+      sortRow.append(sortLbl, sortBtns);
+      box.append(sortRow);
+    }
+
     const widthRow = document.createElement('label');
     widthRow.className = 'trk-insp-row';
     const curW = isMatrix ? track.cellWidth : track.width;
@@ -248,6 +326,19 @@ export function createPanelsUI(deps) {
       };
       rampRow.append(rampSel);
       box.append(rampRow, preview);
+
+      const scaleRow = document.createElement('label');
+      scaleRow.className = 'trk-insp-row';
+      scaleRow.textContent = 'Scale';
+      const scaleSel = document.createElement('select');
+      scaleSel.append(new Option('Linear', 'linear'), new Option('Log10', 'log10'));
+      scaleSel.value = track.style.scale ?? 'linear';
+      scaleSel.onchange = () => {
+        track.style.scale = scaleSel.value;
+        commitTracks({ rerender: false });
+      };
+      scaleRow.append(scaleSel);
+      box.append(scaleRow);
     } else if (track.mode === 'binary') {
       const presRow = document.createElement('label');
       presRow.className = 'trk-insp-row';
@@ -366,19 +457,38 @@ export function createPanelsUI(deps) {
     activeHead.className = 'trk-sec-head';
     const activeTitle = document.createElement('span');
     activeTitle.textContent = `Active (${specs.length})`;
-    activeHead.append(activeTitle);
+    const activeActions = document.createElement('span');
+    activeActions.className = 'trk-sec-actions';
+
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.className = 'trk-mini-btn';
+    expBtn.textContent = 'Export';
+    expBtn.title = 'Save track preset JSON';
+    expBtn.disabled = !specs.length;
+    expBtn.onclick = downloadPreset;
+
+    const impBtn = document.createElement('button');
+    impBtn.type = 'button';
+    impBtn.className = 'trk-mini-btn';
+    impBtn.textContent = 'Import';
+    impBtn.title = 'Load track preset JSON';
+    impBtn.onclick = importPreset;
+
+    activeActions.append(expBtn, impBtn);
     if (specs.length) {
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
       clearBtn.className = 'trk-mini-btn';
-      clearBtn.textContent = 'Clear all';
+      clearBtn.textContent = 'Clear';
       clearBtn.onclick = () => {
         state.trackSpecs = [];
         state.selectedTrackId = '';
         commitTracks();
       };
-      activeHead.append(clearBtn);
+      activeActions.append(clearBtn);
     }
+    activeHead.append(activeTitle, activeActions);
     activeSec.append(activeHead);
 
     if (!specs.length) {
@@ -581,6 +691,36 @@ export function createPanelsUI(deps) {
         badge.className = 'trk-badge';
         badge.textContent = MODE_LABELS[mode] ?? mode;
 
+        item.append(lbl, badge);
+
+        if (detectDelimitedColumn(state.project.metadata.byTip, col)) {
+          const splitBtn = document.createElement('button');
+          splitBtn.type = 'button';
+          splitBtn.className = 'trk-mini-btn';
+          splitBtn.textContent = 'Split';
+          splitBtn.title = `Split delimited values in ${col} into a Binary Matrix`;
+          splitBtn.onclick = () => {
+            const { columns } = splitDelimitedColumn(state.project.metadata.byTip, col, { maxColumns: 30 });
+            if (!columns.length) return;
+            for (const c of columns) {
+              if (!state.project.metadata.columns.includes(c)) state.project.metadata.columns.push(c);
+              const vals = [];
+              for (const row of state.project.metadata.byTip.values()) vals.push(row[c]);
+              state.trackStats.set(c, analyzeColumn(vals));
+              state.trackModes.set(c, 'binary');
+            }
+            const mat = createMatrixTrack(columns, {
+              id: `mat:${col}_${Date.now()}`,
+              label: col,
+              mode: 'binary'
+            });
+            specs.push(mat);
+            state.selectedTrackId = mat.id;
+            commitTracks();
+          };
+          item.append(splitBtn);
+        }
+
         const addBtn = document.createElement('button');
         addBtn.type = 'button';
         addBtn.className = 'trk-icon-btn';
@@ -598,7 +738,7 @@ export function createPanelsUI(deps) {
           commitTracks();
         };
 
-        item.append(lbl, badge, addBtn);
+        item.append(addBtn);
         return item;
       }));
     };
