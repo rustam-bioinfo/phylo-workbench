@@ -1,10 +1,12 @@
 import { parseSupport, niceScaleBar } from './tree-ops.mjs';
 import { supportMarkerStyle } from './branch-style.mjs';
 import { LABEL_NONE, labelModeTitle, headerHeight } from './labels.mjs';
-import { BINARY_ABSENT_COLOR, MISSING_COLOR } from './palette.mjs';
+import { BINARY_ABSENT_COLOR, BINARY_PRESENT_COLOR, MISSING_COLOR } from './palette.mjs';
+import { cladeTipIds } from './export.mjs';
+import { summarizeCollapsedClade } from './tracks.mjs';
 import {
-  dom, state, activeLayout, visibleRowForTip, collapsedLabel, tipLabel,
-  flatActiveTracks, formatNumber
+  dom, state, clamp, activeLayout, visibleRowForTip, collapsedLabel, tipLabel,
+  flatActiveTracks, formatNumber, colorForCell
 } from './viewer-state.mjs';
 
 function rectTrackLayout(gutter) {
@@ -44,6 +46,69 @@ function fitText(ctx, text, maxWidth) {
     else hi = mid - 1;
   }
   return lo > 0 ? text.slice(0, lo) + ellipsis : '';
+}
+
+function drawCollapsedCell(ctx, p, spec, tx, tw, cy, stride, cellPad, byTip) {
+  const tipIds = cladeTipIds(p.source ?? p);
+  const summary = summarizeCollapsedClade(tipIds, byTip, spec.col, spec.mode);
+  const rowH = Math.max(2, stride - cellPad);
+  const topY = cy - rowH * 0.5;
+
+  if (summary.kind === 'empty') {
+    ctx.fillStyle = MISSING_COLOR;
+    ctx.fillRect(tx, topY, tw, rowH);
+    return;
+  }
+
+  if (summary.kind === 'binary') {
+    const box = Math.min(tw - 2, Math.max(3, stride - 3));
+    const bx = tx + (tw - box) * 0.5;
+    const by = cy - box * 0.5;
+    ctx.fillStyle = spec.style?.absentColor ?? BINARY_ABSENT_COLOR;
+    ctx.fillRect(bx, by, box, box);
+    const fillW = Math.max(summary.present > 0 ? 1 : 0, box * summary.prevalence);
+    if (fillW > 0) {
+      ctx.fillStyle = spec.style?.presentColor ?? BINARY_PRESENT_COLOR;
+      ctx.fillRect(bx, by, fillW, box);
+    }
+    ctx.strokeStyle = 'rgba(23, 40, 59, 0.25)';
+    ctx.lineWidth = 0.75;
+    ctx.strokeRect(bx, by, box, box);
+    return;
+  }
+
+  if (summary.kind === 'numeric') {
+    const stats = state.trackStats.get(spec.col);
+    const barMin = stats && stats.min >= 0 ? 0 : (stats?.min ?? summary.min);
+    const barSpan = stats ? Math.max(0, stats.max - barMin) : Math.max(0, summary.max - summary.min);
+    const norm = v => (barSpan > 0 ? clamp((v - barMin) / barSpan, 0, 1) : 0.5);
+    const maxBarW = Math.max(2, tw - 2);
+    const meanW = Math.max(1, norm(summary.mean) * maxBarW);
+    const barH = Math.max(2, stride - (stride >= 4 ? 2 : cellPad));
+    ctx.fillStyle = colorForCell(spec.col, summary.mean, spec.style);
+    ctx.fillRect(tx + 1, cy - barH * 0.5, meanW, barH);
+    const minX = tx + 1 + norm(summary.min) * maxBarW;
+    const maxX = tx + 1 + norm(summary.max) * maxBarW;
+    if (maxX - minX >= 1) {
+      ctx.strokeStyle = '#17283b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(minX, cy);
+      ctx.lineTo(maxX, cy);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  // Categorical stacked proportional bar
+  let cursor = tx;
+  for (const seg of summary.segments) {
+    const segW = Math.max(0.5, seg.fraction * tw);
+    ctx.fillStyle = colorForCell(spec.col, seg.value, spec.style);
+    ctx.fillRect(cursor, topY, Math.min(segW, tx + tw - cursor), rowH);
+    cursor += segW;
+    if (cursor >= tx + tw) break;
+  }
 }
 
 export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
@@ -251,6 +316,7 @@ export function drawRectangular(w, h, rectFrame) {
   if (state.trackCache.length && first < last) {
     const cellPad = stride >= 3 ? 1 : 0;
     const count = Math.min(state.trackCache.length, trackCols.length);
+    const byTip = state.project.metadata.byTip;
     for (let t = 0; t < count; t += 1) {
       const track = state.trackCache[t];
       const spec = trackCols[t];
@@ -260,8 +326,12 @@ export function drawRectangular(w, h, rectFrame) {
         const bx = tx + (tw - box) * 0.5;
         const absentColor = spec.style?.absentColor ?? BINARY_ABSENT_COLOR;
         for (let i = first; i < last; i += 1) {
-          const b = track.binaries[i];
           const cy = yOf(i);
+          if (tips[i].collapsedKey) {
+            drawCollapsedCell(ctx, tips[i], spec, tx, tw, cy, stride, cellPad, byTip);
+            continue;
+          }
+          const b = track.binaries[i];
           if (b === true) {
             ctx.fillStyle = track.colors[i];
             ctx.fillRect(bx, cy - box * 0.5, box, box);
@@ -283,6 +353,10 @@ export function drawRectangular(w, h, rectFrame) {
         const barH = Math.max(1, stride - (stride >= 4 ? 2 : cellPad));
         const maxBarW = Math.max(2, tw - 2);
         for (let i = first; i < last; i += 1) {
+          if (tips[i].collapsedKey) {
+            drawCollapsedCell(ctx, tips[i], spec, tx, tw, yOf(i), stride, cellPad, byTip);
+            continue;
+          }
           const v = track.values[i];
           if (v === null) continue;
           ctx.fillStyle = track.colors[i];
@@ -309,9 +383,13 @@ export function drawRectangular(w, h, rectFrame) {
         ctx.font = `${Math.min(11, state.labelSize)}px system-ui`;
         const maxTextW = Math.max(0, tw - 7);
         for (let i = first; i < last; i += 1) {
+          const cy = yOf(i);
+          if (tips[i].collapsedKey) {
+            drawCollapsedCell(ctx, tips[i], spec, tx, tw, cy, stride, cellPad, byTip);
+            continue;
+          }
           const txt = track.texts[i];
           if (!txt) continue;
-          const cy = yOf(i);
           ctx.fillStyle = track.colors[i];
           ctx.fillRect(tx, cy - Math.min(stride - 2, 10) * 0.5, 3, Math.min(stride - 2, 10));
           ctx.fillStyle = '#17283d';
@@ -322,6 +400,11 @@ export function drawRectangular(w, h, rectFrame) {
         ctx.font = `${state.labelSize}px system-ui`;
       } else {
         drawStripRuns(ctx, track.colors, first, last, tx, tw, stride, offset, cellPad);
+        for (let i = first; i < last; i += 1) {
+          if (tips[i].collapsedKey) {
+            drawCollapsedCell(ctx, tips[i], spec, tx, tw, yOf(i), stride, cellPad, byTip);
+          }
+        }
       }
     }
   }
