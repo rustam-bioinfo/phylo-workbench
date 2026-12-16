@@ -2,7 +2,7 @@ import { LABEL_NONE, radialLabelPlacement, labelsFit } from './labels.mjs';
 import { circularCladeLabelPlacement } from './annotations-ui.mjs';
 import { drawScaleBar } from './render-rect.mjs';
 import {
-  dom, state, visibleRowForTip, collapsedLabel, tipLabel, colorForCell, polarTrackLayout
+  el, dom, state, visibleRowForTip, collapsedLabel, tipLabel, colorForCell, polarTrackLayout
 } from './viewer-state.mjs';
 
 function drawPolarTrackRange(ctx, geom, track, spec, cx, cy, scale, b0, b1) {
@@ -118,6 +118,8 @@ function drawCircularTracksCulled(geom, ring, cx, cy, w, h) {
 }
 
 export function drawUnrooted(w, h, unrootedFrame) {
+  const divider = el('tree-divider');
+  if (divider) divider.hidden = true;
   const ctx = dom.ctx;
   const { geom, branchRadius, scale, cx, cy } = unrootedFrame(w, h);
   const dotR = geom.tips.length > 1000 ? 2 : 3;
@@ -219,6 +221,8 @@ export function drawUnrooted(w, h, unrootedFrame) {
 }
 
 export function drawCircular(w, h, circularFrame) {
+  const divider = el('tree-divider');
+  if (divider) divider.hidden = true;
   const ctx = dom.ctx;
   const { geom, trackCount, base, ring, branchRadius, cx, cy, outerRing, radius } = circularFrame(w, h);
   const xy = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
