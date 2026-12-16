@@ -20,22 +20,40 @@ export function createWorkspaceIO(deps) {
     const groups = [];
     if (state.pinnedVariants.length && state.pinColorMap) {
       groups.push({
-        title: 'Pinned variants',
+        title: 'Pinned values',
         items: state.pinnedVariants.map(v => ({ label: v, color: state.pinColorMap.get(v) }))
       });
     }
+    if (state.cladeHighlights.size) {
+      const byKey = new Map(state.resolvedHighlights.map(h => [h.key, h]));
+      const items = [];
+      for (const [key, item] of state.cladeHighlights) {
+        const resolved = byKey.get(key);
+        const count = resolved ? ` (${resolved.maxY - resolved.minY + 1})` : '';
+        items.push({ label: `${item.label || 'Clade'}${count}`, color: item.color });
+      }
+      groups.push({ title: 'Clade highlights', items });
+    }
     for (const track of effectiveTrackSpecs()) {
       if (track.visible === false) continue;
-      const title = track.kind === 'matrix' ? `${track.label} (${track.columns.length})` : track.label;
+      const scaleNote = (track.mode === 'continuous' || track.mode === 'bar') && track.style.scale === 'log10'
+        ? ' [Log10]'
+        : '';
+      const title = track.kind === 'matrix'
+        ? `${track.label} (${track.columns.length})`
+        : `${track.label}${scaleNote}`;
       if (track.mode === 'continuous' || track.mode === 'bar') {
         const col = track.kind === 'matrix' ? track.columns[0] : track.column;
         const stats = state.trackStats.get(col);
+        const minVal = stats ? (track.mode === 'bar' && stats.min >= 0 ? 0 : stats.min) : 0;
+        const maxVal = stats ? stats.max : 1;
         groups.push({
           title,
           gradient: {
             stops: rampHexStops(track.style.ramp),
-            minLabel: stats ? formatNumber(track.mode === 'bar' && stats.min >= 0 ? 0 : stats.min) : '0',
-            maxLabel: stats ? formatNumber(stats.max) : '1'
+            minLabel: formatNumber(minVal),
+            midLabel: formatNumber((minVal + maxVal) / 2),
+            maxLabel: formatNumber(maxVal)
           }
         });
       } else if (track.mode === 'binary') {
@@ -44,19 +62,23 @@ export function createWorkspaceIO(deps) {
           items: [
             { label: 'Present', color: track.style.presentColor },
             { label: 'Absent', color: track.style.absentColor ?? BINARY_ABSENT_COLOR },
-            { label: 'missing', color: MISSING_COLOR }
+            { label: 'Missing', color: MISSING_COLOR }
           ]
         });
       } else if (track.kind === 'column') {
         const entries = [...(state.trackColors.get(track.column) ?? new Map())];
+        const valCounts = state.project?.metadata.valuesByColumn.get(track.column);
         const limit = track.style.maxCategories ?? 10;
-        const items = entries.slice(0, limit).map(([label]) => ({
-          label,
-          color: track.style.customColors?.[label]
-            ?? resolveCategoryColor(track.column, label, state.trackColors, state.customColors, MISSING_COLOR)
-        }));
-        if (entries.length > limit) items.push({ label: `${entries.length - limit} other values`, color: OTHER_COLOR });
-        items.push({ label: 'missing', color: MISSING_COLOR });
+        const items = entries.slice(0, limit).map(([label]) => {
+          const n = valCounts?.get(label)?.length;
+          return {
+            label: n ? `${label} (${n})` : label,
+            color: track.style.customColors?.[label]
+              ?? resolveCategoryColor(track.column, label, state.trackColors, state.customColors, MISSING_COLOR)
+          };
+        });
+        if (entries.length > limit) items.push({ label: `+ ${entries.length - limit} other values`, color: OTHER_COLOR });
+        items.push({ label: 'Missing', color: MISSING_COLOR });
         groups.push({ title, items });
       }
     }
@@ -67,9 +89,10 @@ export function createWorkspaceIO(deps) {
     const tracks = [];
     if (state.pinnedVariants.length && state.pinColorMap) {
       tracks.push({
-        name: 'Pinned variants',
+        name: 'Pinned values',
         mode: 'categorical',
         width: 10,
+        gapAfter: 3,
         colorOf: id => {
           const v = state.variantsByTip.get(id);
           return v && state.pinColorMap.has(v) ? state.pinColorMap.get(v) : MISSING_COLOR;
@@ -85,6 +108,11 @@ export function createWorkspaceIO(deps) {
         name: spec.label,
         mode: spec.mode,
         width: spec.width,
+        gapAfter: spec.gapAfter ?? 3,
+        absentColor: spec.style?.absentColor ?? BINARY_ABSENT_COLOR,
+        groupLabel: spec.groupLabel,
+        isGroupStart: spec.isGroupStart,
+        isGroupEnd: spec.isGroupEnd,
         colorOf: id => colorForCell(col, state.project.metadata.byTip.get(id)?.[col], spec.style),
         binaryOf: id => parseBinary(state.project.metadata.byTip.get(id)?.[col]),
         valueOf: id => {
@@ -107,6 +135,8 @@ export function createWorkspaceIO(deps) {
       geometry: polar() ? ensureGeometry() : unrooted() ? ensureUnrooted() : undefined,
       mode: state.layoutMode,
       alignTips: dom.alignTips.checked,
+      trackOrder: state.trackOrder ?? 'tracks-first',
+      gutterRatio: state.gutterRatio ?? 0.62,
       highlights: state.resolvedHighlights,
       branchColors: state.branchColorMap.size ? state.branchColorMap : undefined,
       tracks: svgTracks(),
@@ -152,7 +182,9 @@ export function createWorkspaceIO(deps) {
         width: state.rect.width,
         circleScale: radialCam().scale,
         tipLabel: state.tipLabelMode,
-        labelSize: state.labelSize
+        labelSize: state.labelSize,
+        gutterRatio: state.gutterRatio ?? 0.62,
+        trackOrder: state.trackOrder ?? 'tracks-first'
       }
     };
     download('phylo-workbench_workspace.json', serializeState(payload), 'application/json');
@@ -223,6 +255,12 @@ export function createWorkspaceIO(deps) {
     state.labelSize = v.labelSize;
     dom.labelSizeInput.value = String(state.labelSize);
     state.tipLabelMode = v.tipLabel;
+    if (typeof v.gutterRatio === 'number') state.gutterRatio = clamp(v.gutterRatio, 0.25, 0.85);
+    if (v.trackOrder === 'labels-first' || v.trackOrder === 'tracks-first') {
+      state.trackOrder = v.trackOrder;
+      const orderSel = el('track-order');
+      if (orderSel) orderSel.value = v.trackOrder;
+    }
     renderLabelOptions();
     if (state.tipLabelMode !== v.tipLabel) notes.push('saved tip label column not found');
     renderTracks();
