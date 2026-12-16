@@ -75,11 +75,14 @@
       <div class='hud' aria-label='View controls'>
         <button id='btn-fit' type='button' disabled title='Fit tree (F)'>Fit</button>
       </div>
-      <details class='legend-card' id='legend-card' open>
-        <summary>Color legend</summary>
-        <div id='legend-list' class='legend-list'></div>
-      </details>
     </div>
+    <details class='legend-card legend-docked' id='legend-card' open>
+      <summary class='legend-summary'>
+        <span>Color legend</span>
+        <button type='button' id='legend-mode-btn' class='trk-mini-btn' title='Toggle docked or floating legend'>Float</button>
+      </summary>
+      <div id='legend-list' class='legend-list'></div>
+    </details>
   </section>
 
   <aside class='dock' id='dock' aria-label='Workbench controls'>

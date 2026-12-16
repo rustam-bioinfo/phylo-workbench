@@ -31,10 +31,44 @@ const RAMP_OPTIONS = [
 export function createPanelsUI(deps) {
   const { rebuildTrackCache, schedule, inspect } = deps;
   const checkedColumns = new Set();
+  const expandedLegend = new Set();
   let catFilter = '';
   let dragTrackId = '';
   let activeLegendKey = '';
   let lastProject = null;
+
+  const legendModeBtn = el('legend-mode-btn');
+  const legendCard = el('legend-card');
+  if (legendModeBtn && legendCard) {
+    legendModeBtn.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const docked = legendCard.classList.toggle('legend-docked');
+      legendCard.classList.toggle('legend-floating', !docked);
+      legendModeBtn.textContent = docked ? 'Float' : 'Dock';
+      schedule();
+    };
+  }
+
+  function makeLegendSection(titleText, tagText = '') {
+    const sec = document.createElement('div');
+    sec.className = 'legend-sec';
+    const head = document.createElement('div');
+    head.className = 'legend-sec-head';
+    const title = document.createElement('span');
+    title.className = 'legend-sec-title';
+    title.textContent = titleText;
+    title.title = titleText;
+    head.append(title);
+    if (tagText) {
+      const tag = document.createElement('span');
+      tag.className = 'legend-sec-tag';
+      tag.textContent = tagText;
+      head.append(tag);
+    }
+    sec.append(head);
+    return sec;
+  }
 
   function setExploreColumn(col, { clearPins = false } = {}) {
     if (!state.project) return;
@@ -540,6 +574,7 @@ export function createPanelsUI(deps) {
       state.selectedTrackId = '';
       activeLegendKey = '';
       checkedColumns.clear();
+      expandedLegend.clear();
     }
     syncExploreColumnSelect();
     if (!state.project || !state.project.metadata.columns.length) {
@@ -866,6 +901,7 @@ export function createPanelsUI(deps) {
       empty.className = 'muted';
       empty.textContent = 'No clade highlights. Click an internal branch to add one.';
       dom.highlightList.replaceChildren(empty);
+      renderLegend();
       return;
     }
     const byKey = new Map(state.resolvedHighlights.map(h => [h.key, h]));
@@ -904,16 +940,17 @@ export function createPanelsUI(deps) {
       rows.push(row);
     }
     dom.highlightList.replaceChildren(...rows);
+    renderLegend();
   }
 
   function renderLegend() {
     state.pinColorMap = state.pinnedVariants.length ? assignColors(state.pinnedVariants) : null;
-    const nodes = [];
+    const sections = [];
+
     if (state.pinnedVariants.length) {
-      const title = document.createElement('div');
-      title.textContent = 'Pinned values';
-      title.style.fontWeight = '600';
-      nodes.push(title);
+      const sec = makeLegendSection('Pinned values', String(state.pinnedVariants.length));
+      const wrap = document.createElement('div');
+      wrap.className = 'legend-cats';
       for (const v of state.pinnedVariants) {
         const row = document.createElement('div');
         row.className = 'legend-item';
@@ -923,32 +960,71 @@ export function createPanelsUI(deps) {
         const label = document.createElement('span');
         label.textContent = v;
         row.append(sw, label);
-        nodes.push(row);
+        wrap.append(row);
       }
+      sec.append(wrap);
+      sections.push(sec);
     }
+
+    if (state.cladeHighlights.size) {
+      const sec = makeLegendSection('Clade highlights', String(state.cladeHighlights.size));
+      const wrap = document.createElement('div');
+      wrap.className = 'legend-cats';
+      const byKey = new Map(state.resolvedHighlights.map(h => [h.key, h]));
+      for (const [key, item] of state.cladeHighlights) {
+        const resolved = byKey.get(key);
+        const row = document.createElement('div');
+        row.className = 'legend-item';
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = item.color;
+        const label = document.createElement('span');
+        label.textContent = item.label || 'Clade';
+        row.append(sw, label);
+        if (resolved) {
+          const cnt = document.createElement('span');
+          cnt.className = 'legend-count';
+          cnt.textContent = `(${resolved.maxY - resolved.minY + 1})`;
+          row.append(cnt);
+        }
+        wrap.append(row);
+      }
+      sec.append(wrap);
+      sections.push(sec);
+    }
+
     for (const track of effectiveTrackSpecs()) {
       if (track.visible === false) continue;
-      const head = document.createElement('div');
-      head.style.cssText = 'margin-top:4px;font-weight:600;';
-      head.textContent = track.kind === 'matrix'
-        ? `${track.label} (${track.columns.length})`
-        : track.label;
-      nodes.push(head);
+      const modeLabel = MODE_LABELS[track.mode] ?? track.mode;
+      const scaleTag = (track.mode === 'continuous' || track.mode === 'bar') && track.style.scale === 'log10'
+        ? ' · Log10'
+        : '';
+      const tag = track.kind === 'matrix'
+        ? `Matrix · ${track.columns.length}`
+        : `${modeLabel}${scaleTag}`;
+      const sec = makeLegendSection(track.label, tag);
+
       if (track.mode === 'continuous' || track.mode === 'bar') {
         const col = track.kind === 'matrix' ? track.columns[0] : track.column;
         const stats = state.trackStats.get(col);
+        const minVal = stats ? (track.mode === 'bar' && stats.min >= 0 ? 0 : stats.min) : 0;
+        const maxVal = stats ? stats.max : 1;
+        const midVal = (minVal + maxVal) / 2;
         const bar = document.createElement('div');
-        bar.style.cssText = `height:10px;border-radius:2px;border:1px solid rgba(0,0,0,0.12);background:linear-gradient(90deg, ${rampHexStops(track.style.ramp).join(',')});`;
+        bar.className = 'legend-ramp-bar';
+        bar.style.background = `linear-gradient(90deg, ${rampHexStops(track.style.ramp).join(',')})`;
         const ticks = document.createElement('div');
-        ticks.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;color:#52677d;';
-        const minSpan = document.createElement('span');
-        minSpan.textContent = stats ? formatNumber(track.mode === 'bar' && stats.min >= 0 ? 0 : stats.min) : '0';
-        const maxSpan = document.createElement('span');
-        maxSpan.textContent = stats ? formatNumber(stats.max) : '1';
-        ticks.append(minSpan, maxSpan);
-        nodes.push(bar, ticks);
+        ticks.className = 'legend-ramp-ticks';
+        for (const v of [minVal, midVal, maxVal]) {
+          const sp = document.createElement('span');
+          sp.textContent = formatNumber(v);
+          ticks.append(sp);
+        }
+        sec.append(bar, ticks);
       } else if (track.mode === 'binary') {
         const cols = track.kind === 'matrix' ? track.columns : [track.column];
+        const binRow = document.createElement('div');
+        binRow.className = 'legend-bin-row';
         for (const [labelText, bg, target] of [
           ['Present', track.style.presentColor, true],
           ['Absent', track.style.absentColor ?? BINARY_ABSENT_COLOR, false]
@@ -964,11 +1040,25 @@ export function createPanelsUI(deps) {
           const label = document.createElement('span');
           label.textContent = labelText;
           row.append(sw, label);
-          nodes.push(row);
+          binRow.append(row);
         }
+        const missRow = document.createElement('div');
+        missRow.className = 'legend-item';
+        const missSw = document.createElement('span');
+        missSw.className = 'swatch';
+        missSw.style.background = MISSING_COLOR;
+        const missLbl = document.createElement('span');
+        missLbl.textContent = 'Missing';
+        missRow.append(missSw, missLbl);
+        binRow.append(missRow);
+        sec.append(binRow);
       } else if (track.kind === 'column') {
         const colorMap = state.trackColors.get(track.column) ?? new Map();
-        const limit = track.style.maxCategories ?? 10;
+        const valCounts = state.project?.metadata.valuesByColumn.get(track.column);
+        const isExpanded = expandedLegend.has(track.id);
+        const limit = isExpanded ? colorMap.size : (track.style.maxCategories ?? 8);
+        const wrap = document.createElement('div');
+        wrap.className = 'legend-cats';
         let count = 0;
         for (const [val] of colorMap) {
           if (count >= limit) break;
@@ -985,25 +1075,42 @@ export function createPanelsUI(deps) {
           const label = document.createElement('span');
           label.textContent = val;
           row.append(sw, label);
-          nodes.push(row);
+          const n = valCounts?.get(val)?.length;
+          if (n) {
+            const cnt = document.createElement('span');
+            cnt.className = 'legend-count';
+            cnt.textContent = `(${n})`;
+            row.append(cnt);
+          }
+          wrap.append(row);
           count += 1;
         }
-        if (colorMap.size > limit) {
-          const more = document.createElement('div');
-          more.className = 'muted';
-          more.style.fontSize = '11px';
-          more.textContent = `+ ${colorMap.size - limit} more`;
-          nodes.push(more);
+        sec.append(wrap);
+        if (colorMap.size > (track.style.maxCategories ?? 8)) {
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'legend-more-btn';
+          toggle.textContent = isExpanded
+            ? 'Show less'
+            : `+ ${colorMap.size - (track.style.maxCategories ?? 8)} more`;
+          toggle.onclick = () => {
+            if (isExpanded) expandedLegend.delete(track.id);
+            else expandedLegend.add(track.id);
+            renderLegend();
+          };
+          sec.append(toggle);
         }
       }
+      sections.push(sec);
     }
-    if (!nodes.length) {
+
+    if (!sections.length) {
       const empty = document.createElement('span');
       empty.className = 'muted';
       empty.textContent = 'No active tracks or pins.';
-      nodes.push(empty);
+      sections.push(empty);
     }
-    dom.legendList.replaceChildren(...nodes);
+    dom.legendList.replaceChildren(...sections);
     dom.clearPinsButton.disabled = !state.pinnedVariants.length;
   }
 
