@@ -5,12 +5,19 @@ import { BINARY_ABSENT_COLOR, BINARY_PRESENT_COLOR, MISSING_COLOR } from './pale
 import { cladeTipIds } from './export.mjs';
 import { summarizeCollapsedClade } from './tracks.mjs';
 import {
-  dom, state, clamp, activeLayout, visibleRowForTip, collapsedLabel, tipLabel,
+  el, dom, state, clamp, activeLayout, visibleRowForTip, collapsedLabel, tipLabel,
   flatActiveTracks, formatNumber, colorForCell
 } from './viewer-state.mjs';
 
-function rectTrackLayout(gutter) {
-  let left = gutter + 21;
+function activeGutter(w) {
+  const ratio = clamp(state.gutterRatio ?? 0.62, 0.25, 0.85);
+  return Math.floor(w * ratio);
+}
+
+function rectTrackLayout(gutter, w) {
+  const labelsFirst = (state.trackOrder ?? 'tracks-first') === 'labels-first' && state.tipLabelMode !== LABEL_NONE;
+  const labelMaxW = labelsFirst ? Math.min(220, Math.max(90, Math.floor((w - gutter) * 0.35))) : 0;
+  let left = labelsFirst ? gutter + 22 + labelMaxW + 8 : gutter + 21;
   const flat = flatActiveTracks();
   const cols = flat.map((spec, idx) => {
     const cached = state.trackCache[idx];
@@ -34,7 +41,8 @@ function rectTrackLayout(gutter) {
     left += width + gapAfter;
     return out;
   });
-  return { cols, tipLeft: cols.length ? left + 2 : gutter + 22 };
+  const tipLeft = labelsFirst ? gutter + 22 : (cols.length ? left + 2 : gutter + 22);
+  return { cols, tipLeft, labelMaxW };
 }
 
 function fitText(ctx, text, maxWidth) {
@@ -134,13 +142,18 @@ export function drawScaleBar(x0, y0, pixelsPerUnit, maxX) {
 }
 
 export function renderTrackHeaders(w) {
-  const gutter = Math.floor(w * 0.62);
+  const gutter = activeGutter(w);
+  const divider = el('tree-divider');
+  if (divider) {
+    divider.hidden = false;
+    divider.style.left = `${gutter}px`;
+  }
   const flat = flatActiveTracks();
   const modesKey = flat.map(s => `${s.column}:${s.label}:${s.mode}:${s.width}:${s.gapAfter}:${s.groupLabel}`).join('\u0001');
-  const key = [w, state.tipLabelMode, modesKey].join('|');
+  const key = [w, gutter, state.trackOrder ?? 'tracks-first', state.tipLabelMode, modesKey].join('|');
   if (key === state.headKey) return;
   state.headKey = key;
-  const { cols, tipLeft } = rectTrackLayout(gutter);
+  const { cols, tipLeft } = rectTrackLayout(gutter, w);
   const hasGroups = cols.some(c => c.kind === 'matrix' && c.groupLabel);
   const baseH = headerHeight(cols.map(c => c.label));
   dom.trackHead.style.height = `${hasGroups ? baseH + 16 : baseH}px`;
@@ -193,7 +206,10 @@ export function drawRectangular(w, h, rectFrame) {
   renderTrackHeaders(w);
   const { nodes, tips, maxX, mode: layoutMode } = activeLayout();
   const f = rectFrame(w);
-  const { gutter, offset, stride, spanX, xOf: x, yOf } = f;
+  const gutter = activeGutter(w);
+  const { offset, stride, yOf } = f;
+  const spanX = Math.max(1, gutter - 28) * state.rect.width;
+  const x = p => 12 + state.rect.x + (maxX ? p.x / maxX : 0) * spanX;
   const y = p => yOf(p.y);
   const showSupport = dom.supportToggle.checked && stride >= 10;
   const showDots = dom.supportDotsToggle.checked && stride >= 6;
@@ -328,7 +344,7 @@ export function drawRectangular(w, h, rectFrame) {
   ctx.textBaseline = 'middle';
   const activeId = state.focusedTip || (state.cursor >= 0 ? state.matches[state.cursor] : '');
   const activeRow = activeId ? visibleRowForTip(activeId) : null;
-  const { cols: trackCols, tipLeft: textX } = rectTrackLayout(gutter);
+  const { cols: trackCols, tipLeft: textX, labelMaxW } = rectTrackLayout(gutter, w);
   const showLabels = state.tipLabelMode !== LABEL_NONE && stride >= state.labelSize + 2;
   if (state.trackCache.length && first < last) {
     const cellPad = stride >= 3 ? 1 : 0;
@@ -434,7 +450,8 @@ export function drawRectangular(w, h, rectFrame) {
       ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : 8, markerHeight);
       if (showLabels) {
         ctx.fillStyle = '#17283d';
-        ctx.fillText(collapsedLabel(p), textX, py);
+        const txt = collapsedLabel(p);
+        ctx.fillText(labelMaxW ? fitText(ctx, txt, labelMaxW) : txt, textX, py);
       }
       continue;
     }
@@ -448,7 +465,8 @@ export function drawRectangular(w, h, rectFrame) {
     ctx.fillRect(gutter + 3, py - markerHeight / 2, active ? 16 : hit ? 10 : 5, markerHeight);
     if (showLabels) {
       ctx.fillStyle = '#17283d';
-      ctx.fillText(tipLabel(p), textX, py);
+      const txt = tipLabel(p);
+      ctx.fillText(labelMaxW ? fitText(ctx, txt, labelMaxW) : txt, textX, py);
     }
   }
   ctx.textBaseline = 'alphabetic';

@@ -71,6 +71,7 @@
     <div class='viewport'>
       <div id='scroll' tabindex='0' aria-label='Scrollable tree'><div id='spacer'></div></div>
       <canvas id='canvas' aria-label='Tree and tip annotations' role='img'></canvas>
+      <div id='tree-divider' class='tree-divider' title='Drag to resize tree vs tracks' hidden></div>
       <div id='tooltip' class='tooltip' role='tooltip' hidden></div>
       <div class='hud' aria-label='View controls'>
         <button id='btn-fit' type='button' disabled title='Fit tree (F)'>Fit</button>
@@ -161,6 +162,12 @@
             <select id='tip-label'><option value='id-variant'>Tip ID · Variant</option></select>
           </label>
           <label class='field'>Label size <input id='label-size' type='range' min='6' max='24' step='1' value='12'></label>
+          <label class='field'>Layout order
+            <select id='track-order'>
+              <option value='tracks-first'>Tree | Tracks | Labels</option>
+              <option value='labels-first'>Tree | Labels | Tracks</option>
+            </select>
+          </label>
           <p class='muted'>Labels appear when rows are tall enough (Rectangular) or when the ring is zoomed in far enough (Circular). Hover a tip or ring to see its values.</p>
         </div>
         <div class='control-group'>

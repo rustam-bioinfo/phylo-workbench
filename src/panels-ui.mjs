@@ -7,7 +7,7 @@ import {
   detectDelimitedColumn, splitDelimitedColumn, sortMatrixColumns, normalizeTracks
 } from './tracks.mjs';
 import {
-  el, dom, state, formatNumber, activeLayout, isFocused,
+  el, dom, state, clamp, formatNumber, activeLayout, isFocused,
   effectiveTrackSpecs, flatActiveTracks
 } from './viewer-state.mjs';
 
@@ -48,6 +48,42 @@ export function createPanelsUI(deps) {
       legendModeBtn.textContent = docked ? 'Float' : 'Dock';
       schedule();
     };
+  }
+
+  const trackOrderSel = el('track-order');
+  if (trackOrderSel) {
+    trackOrderSel.onchange = () => {
+      state.trackOrder = trackOrderSel.value;
+      state.headKey = '';
+      schedule();
+    };
+  }
+
+  const divider = el('tree-divider');
+  if (divider) {
+    let dragging = false;
+    divider.addEventListener('pointerdown', event => {
+      dragging = true;
+      divider.classList.add('dragging');
+      divider.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    divider.addEventListener('pointermove', event => {
+      if (!dragging) return;
+      const bounds = dom.scroll.getBoundingClientRect();
+      if (!bounds.width) return;
+      state.gutterRatio = clamp((event.clientX - bounds.left) / bounds.width, 0.25, 0.85);
+      state.headKey = '';
+      schedule();
+    });
+    const stopDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      divider.classList.remove('dragging');
+    };
+    divider.addEventListener('pointerup', stopDrag);
+    divider.addEventListener('pointercancel', stopDrag);
+    divider.addEventListener('lostpointercapture', stopDrag);
   }
 
   function makeLegendSection(titleText, tagText = '') {

@@ -254,6 +254,32 @@
   pointer-events: none;
 }
 
+.tree-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  margin-left: -4px;
+  z-index: 3;
+  cursor: col-resize;
+}
+
+.tree-divider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.12s;
+}
+
+.tree-divider:hover::after,
+.tree-divider.dragging::after {
+  background: #1f5a78;
+}
+
 .stage {
   position: relative;
 }
